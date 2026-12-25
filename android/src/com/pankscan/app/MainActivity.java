@@ -16,6 +16,7 @@ import android.util.Base64;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
@@ -58,6 +59,10 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        // 盘库时一手拿标签一手拿手机，经常几十秒不碰屏幕。默认用着就一直亮着，
+        // 网页侧「扫码设置」里可以关掉（setKeepAwake）。
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
         mimeMap.put("html", "text/html");
         mimeMap.put("js", "application/javascript");
         mimeMap.put("css", "text/css");
@@ -97,6 +102,18 @@ public class MainActivity extends Activity {
             @Override
             public void onError(String msg) {
                 jsCall("window.__scanError(" + jsString(msg) + ");");
+            }
+
+            @Override
+            public void onSelectPallet(String pallet) {
+                jsCall("window.__nativeSelectPallet && window.__nativeSelectPallet("
+                        + jsString(pallet) + ");");
+            }
+
+            @Override
+            public void onSelectPart(String code, String name) {
+                jsCall("window.__nativeSelectPart && window.__nativeSelectPart("
+                        + jsString(code) + "," + jsString(name) + ");");
             }
         });
 
@@ -439,11 +456,22 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void setScanCount(final int n) {
+        public void setScanCount(final int n, final int total) {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    overlay.setCount(n);
+                    overlay.setCount(n, total);
+                }
+            });
+        }
+
+        /** 当前栈板/料号、两边已扫条数、可选栈板与料号列表（JSON），扫码界面顶部与选择弹窗共用 */
+        @JavascriptInterface
+        public void setScanContext(final String json) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    overlay.setContext(json);
                 }
             });
         }
@@ -468,13 +496,28 @@ public class MainActivity extends Activity {
             });
         }
 
-        /** 同步网页里的「声音 / 震动」开关 */
+        /** 网页侧同步「声音 / 震动」开关 */
         @JavascriptInterface
         public void setFeedback(final boolean sound, final boolean vibe) {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
                     overlay.setFeedback(sound, vibe);
+                }
+            });
+        }
+
+        /** 使用中防止自动锁屏：开着时整个界面（含全屏扫码层）不会息屏 */
+        @JavascriptInterface
+        public void setKeepAwake(final boolean on) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (on) {
+                        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    } else {
+                        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    }
                 }
             });
         }

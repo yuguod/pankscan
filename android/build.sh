@@ -6,7 +6,11 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 TC="${TC:-$ROOT/../.toolchain}"
 OUT="${OUT:-$ROOT/../pankscan_v1.0.apk}"
 
-JAVA_HOME="$(ls -d "$TC"/jdk-* 2>/dev/null | head -1)"
+# JDK 的目录结构各机器不同：$TC/jdk-17/bin、$TC/jdk17/jdk-17.x/bin 都认
+JAVA_HOME=""
+for _j in "$TC"/jdk-*/bin/java.exe "$TC"/jdk*/*/bin/java.exe "$TC"/jdk*/bin/java.exe; do
+  if [ -x "$_j" ]; then JAVA_HOME="${_j%/bin/java.exe}"; break; fi
+done
 BT="$(dirname "$(find "$TC" -name aapt2.exe | head -1)")"
 AJAR="$(find "$TC" -name android.jar | head -1)"
 

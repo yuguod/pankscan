@@ -2,12 +2,15 @@
   'use strict';
 
   var STORE_KEY = 'pankscan.v3';
+  // 主存储 + 镜像备份 + 未落盘记录日志（三层，详见 load/save）
+  var BAK_KEY = 'pankscan.v3.bak';
+  var JOURNAL_KEY = 'pankscan.v3.journal';
   var HELP_KEY = 'pankscan.helpSeen';
   var DEFAULT_STATUSES = ['良品', '不良品', '待检'];
   var APP_INFO = {
     name: '盘库助手',
-    version: '1.10',
-    build: '2026-11-05',
+    version: '1.20',
+    build: '2026-12-25',
     author: '雨过',
     pkg: 'com.pankscan.app',
     engine: 'ZXing 3.5.3'
@@ -46,24 +49,74 @@
       statuses: DEFAULT_STATUSES.slice(),
       records: [],
       current: { pallet: '', part: '', name: '', status: '良品' },
-      opts: { qr: false, dedupe: true, sound: true, vibe: true, stripPrefix: true }
+      opts: { qr: false, dedupe: true, sound: true, vibe: true, stripPrefix: true, keepAwake: true }
     };
   }
 
+  function parseStore(raw) {
+    if (!raw) return null;
+    try {
+      var s = JSON.parse(raw);
+      return (s && typeof s === 'object') ? s : null;
+    } catch (e) { return null; }
+  }
+
+  function shapeStore(s, d) {
+    return {
+      parts: Array.isArray(s.parts) ? s.parts : d.parts,
+      statuses: (Array.isArray(s.statuses) && s.statuses.length) ? s.statuses : d.statuses,
+      records: Array.isArray(s.records) ? s.records.filter(function (r) { return r && r.sn; }) : [],
+      current: Object.assign({}, d.current, s.current || {}),
+      opts: Object.assign({}, d.opts, s.opts || {})
+    };
+  }
+
+  /** 启动时恢复出来的数据量，界面起来后提示一句 */
+  var bootRecovery = { backup: 0, journal: 0 };
+
+  /**
+   * 载入本机数据，三层兜底：
+   *   1) 主存储 pankscan.v3
+   *   2) 主存储被截断 / 不是合法 JSON / 读不出 → 退回镜像备份 pankscan.v3.bak
+   *   3) 上次写主存储失败时留下的日志 pankscan.v3.journal → 把漏掉的记录补回来
+   */
   function load() {
     var d = defaults();
+    var mainObj = null;
+    try { mainObj = parseStore(localStorage.getItem(STORE_KEY)); } catch (e) {}
+    var st;
+    if (mainObj) {
+      st = shapeStore(mainObj, d);
+    } else {
+      var bakObj = null;
+      try { bakObj = parseStore(localStorage.getItem(BAK_KEY)); } catch (e) {}
+      if (bakObj) {
+        st = shapeStore(bakObj, d);
+        bootRecovery.backup = st.records.length;
+      } else {
+        st = d;
+      }
+    }
     try {
-      var raw = localStorage.getItem(STORE_KEY);
-      if (!raw) return d;
-      var s = JSON.parse(raw);
-      return {
-        parts: Array.isArray(s.parts) ? s.parts : d.parts,
-        statuses: (Array.isArray(s.statuses) && s.statuses.length) ? s.statuses : d.statuses,
-        records: Array.isArray(s.records) ? s.records : [],
-        current: Object.assign({}, d.current, s.current || {}),
-        opts: Object.assign({}, d.opts, s.opts || {})
-      };
-    } catch (e) { return d; }
+      var j = parseStore(localStorage.getItem(JOURNAL_KEY));
+      if (j && Array.isArray(j.records) && j.records.length) {
+        var ids = {}, sns = {};
+        st.records.forEach(function (r) {
+          if (r.id) ids[r.id] = 1;
+          sns[(r.pallet || '') + '\u0001' + r.sn] = 1;
+        });
+        var added = 0;
+        j.records.forEach(function (r) {
+          if (!r || !r.sn) return;
+          if (r.id && ids[r.id]) return;
+          if (sns[(r.pallet || '') + '\u0001' + r.sn]) return;
+          st.records.push(r);
+          added++;
+        });
+        bootRecovery.journal = added;
+      }
+    } catch (e) {}
+    return st;
   }
 
   var state = load();
@@ -77,13 +130,104 @@
     return name;
   }
 
-  function save() {
+  /** 已经确认写进主存储的记录 id；主存储写失败时靠它算出还没落盘的记录 */
+  var lastGoodIds = {};
+  var saveBroken = false;
+
+  function writeVerified(key, val) {
     try {
-      localStorage.setItem(STORE_KEY, JSON.stringify(state));
+      localStorage.setItem(key, val);
+      // 写完立刻读回来核对：写入被截断、静默失败都能当场发现
+      return localStorage.getItem(key) === val;
     } catch (e) {
-      toast('本机存储已满，请先导出并清理记录');
+      return false;
+    }
+  }
+
+  function idMapOf(json) {
+    var m = {};
+    try {
+      var o = JSON.parse(json);
+      (o.records || []).forEach(function (r) { if (r && r.id) m[r.id] = 1; });
+    } catch (e) {}
+    return m;
+  }
+
+  /** 保存状态显示：计数卡片里的「已自动保存 时:分:秒」+ 失败时的常驻红色横幅 */
+  function markSaved(ok, pending, journalOk) {
+    var st = $('saveState');
+    if (st) {
+      if (ok) {
+        var d = new Date();
+        st.textContent = '已自动保存 ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+        st.className = 'cc-save ok';
+      } else {
+        st.textContent = journalOk === false
+          ? '保存失败，内存里暂存 ' + pending + ' 条'
+          : '保存失败，已暂存 ' + pending + ' 条';
+        st.className = 'cc-save bad';
+      }
+    }
+    var w = $('saveWarn');
+    if (w) {
+      if (ok) {
+        w.hidden = true;
+      } else {
+        w.hidden = false;
+        var t = $('saveWarnText');
+        if (t) {
+          t.textContent = journalOk === false
+            ? '本机存储已满，最新记录没保存下来！请立即导出备份并清理空间。'
+            : '本机存储已满，最新 ' + pending + ' 条暂存在日志里，请尽快导出备份并清理空间。';
+        }
+      }
+    }
+  }
+
+  /**
+   * 落盘。每次改动立即写、写完读回核对，不设延迟保存的窗口：
+   *  - 成功：主存储 + 镜像备份都写，清掉未落盘日志，界面显示保存时间
+   *  - 失败（多为配额满）：把还没进主存储的记录写进日志，常驻红色横幅提醒，
+   *    下次启动自动补回；绝不静默丢数据
+   */
+  function save() {
+    var json = null;
+    try { json = JSON.stringify(state); } catch (e) {}
+    var ok = false;
+    if (json != null) {
+      ok = writeVerified(STORE_KEY, json);
+      if (!ok) {
+        // 空间挤爆时先腾出旧备份再试一次
+        try { localStorage.removeItem(BAK_KEY); } catch (e) {}
+        ok = writeVerified(STORE_KEY, json);
+      }
+    }
+    if (ok) {
+      writeVerified(BAK_KEY, json);
+      try { localStorage.removeItem(JOURNAL_KEY); } catch (e) {}
+      lastGoodIds = idMapOf(json);
+      saveBroken = false;
+      markSaved(true);
+    } else {
+      var orphans = [];
+      state.records.forEach(function (r) { if (!lastGoodIds[r.id]) orphans.push(r); });
+      var journalOk = true;
+      if (orphans.length) {
+        var jj = JSON.stringify({ rev: Date.now(), records: orphans });
+        journalOk = writeVerified(JOURNAL_KEY, jj);
+        if (!journalOk) {
+          try { localStorage.removeItem(BAK_KEY); } catch (e) {}
+          try { localStorage.removeItem(JOURNAL_KEY); } catch (e) {}
+          journalOk = writeVerified(JOURNAL_KEY, jj);
+        }
+      } else {
+        try { localStorage.removeItem(JOURNAL_KEY); } catch (e) {}
+      }
+      saveBroken = true;
+      markSaved(false, orphans.length, journalOk);
     }
     syncSnHint();
+    return ok;
   }
 
   /* ---------- 通用 UI ---------- */
@@ -253,7 +397,7 @@
     + '<ol class="steps">'
     + '<li><b>设置栈板编码</b><span>点顶部「栈板编码」手动输入，例如 栈板 1。换栈板必须先改这里，否则会继续记到上一个栈板。</span></li>'
     + '<li><b>选择料号</b><span>点「料号 / 名称」，输入关键字搜索后选中具体那一行。同一料号有多个型号（如 DSK05 有 1~5 代），注意选对行。</span></li>'
-    + '<li><b>连续扫码</b><span>点「开始扫描」，把条码放进取景框中央，对准即出码，不用反复点击。默认只记录不重复的 SN。</span></li>'
+    + '<li><b>连续扫码</b><span>点「开始扫描」，把条码放进取景框中央，对准即出码，不用反复点击。默认只记录不重复的 SN。扫码界面顶部会同时显示当前栈板和当前料号的已扫条数，点栈板或料号就能当场切换或新建；网页版扫到一半点「暂停扫码」会停住，再点「继续扫码」恢复。</span></li>'
     + '<li><b>核对明细</b><span>到「明细」页，记录按栈板分组。点某条 SN 可以改料号/名称/状态；右侧 × 删除后 5 秒内可撤销；每个栈板卡片右上角能改名、单独导出、整板删除。</span></li>'
     + '<li><b>导出表格</b><span>到「设置」→「导出 Excel」，得到与模板同列序的表格（栈板编码 / 状态 / 料号 / 名称 / SN），可保存到手机或直接分享。</span></li>'
     + '</ol>'
@@ -566,7 +710,6 @@
       save(); renderAll();
       toast('已恢复 ' + r.sn);
     });
-    try { if (nativeScan && bridge.setScanCount) bridge.setScanCount(palletCount()); } catch (e) {}
   }
 
   function recRow(r, idx, showMeta, editable) {
@@ -609,9 +752,15 @@
     ul.innerHTML = '';
     var recs = state.records.filter(function (r) { return r.pallet === p; })
       .sort(function (a, b) { return a.ts - b.ts; });
-    $('cntPallet').textContent = recs.length;
-    $('palletLabel').textContent = p ? ('栈板 ' + p) : '未设置栈板';
-    if (!p) { ul.appendChild(emptyLi('先填写栈板编码，再开始扫码')); return; }
+    // 醒目计数：大数字是本栈板已扫，右边写栈板名、料号及本料号/本机总数
+    $('bigCount').textContent = recs.length;
+    $('bigPallet').textContent = p || '未设置栈板';
+    var cur = state.current;
+    $('bigPart').textContent = cur.part
+      ? ('料号 ' + cur.part + (cur.name ? ' · ' + shortName(cur.part, cur.name) : ''))
+      : '未选料号';
+    $('bigPartCount').textContent = partCount();
+    if (!p) { ul.appendChild(emptyLi('先在「栈板编码」里选一个栈板，再开始扫码')); return; }
     if (!recs.length) { ul.appendChild(emptyLi('还没有记录，对准条码开始扫描')); return; }
     for (var i = recs.length - 1; i >= 0; i--) {
       ul.appendChild(recRow(recs[i], i + 1, false));
@@ -620,6 +769,8 @@
 
   function renderTopCount() {
     $('topCount').textContent = state.records.length;
+    $('bigTotal').textContent = state.records.length;
+    syncNativeCount();
   }
 
   /* ---------- 明细：按栈板分组的管理 ---------- */
@@ -697,7 +848,6 @@
       state.records = state.records.filter(function (r) { return (r.pallet || '') !== p; });
       delete palletOpen[p];
       save(); renderAll();
-      try { if (nativeScan && bridge.setScanCount) bridge.setScanCount(palletCount()); } catch (e) {}
       toast('已删除栈板 ' + (p || '(空)') + '（' + recs.length + ' 条）');
     });
   }
@@ -914,7 +1064,48 @@
     $('chkDedupe').checked = !!state.opts.dedupe;
     $('chkSound').checked = !!state.opts.sound;
     $('chkVibe').checked = !!state.opts.vibe;
+    $('chkAwake').checked = state.opts.keepAwake !== false;
     $('chkStrip').checked = state.opts.stripPrefix !== false;
+  }
+
+  /* ---------- 使用中防止锁屏 ---------- */
+
+  var wakeSentinel = null;
+  var wakeWanted = false;
+
+  function requestWake() {
+    wakeWanted = true;
+    if (bridge) return; // APK 里走原生窗口常亮标志
+    if (document.hidden || wakeSentinel) return;
+    if (!navigator.wakeLock || typeof navigator.wakeLock.request !== 'function') return;
+    try {
+      navigator.wakeLock.request('screen').then(function (s) {
+        wakeSentinel = s;
+        try {
+          s.addEventListener('release', function () { wakeSentinel = null; });
+        } catch (e) {}
+        if (!wakeWanted) { try { s.release(); } catch (e) {} wakeSentinel = null; }
+      }).catch(function () {});
+    } catch (e) {}
+  }
+
+  function releaseWake() {
+    wakeWanted = false;
+    if (wakeSentinel) {
+      try { wakeSentinel.release(); } catch (e) {}
+      wakeSentinel = null;
+    }
+  }
+
+  function applyKeepAwake() {
+    var on = state.opts.keepAwake !== false;
+    if (bridge) {
+      if (typeof bridge.setKeepAwake === 'function') {
+        try { bridge.setKeepAwake(on); } catch (e) {}
+      }
+      return;
+    }
+    if (on) requestWake(); else releaseWake();
   }
 
   function renderAll() {
@@ -948,7 +1139,8 @@
   }
 
   function onDecode(text) {
-    if (paused) return;
+    // 暂停只对网页版摄像头有意义；原生扫码层本来就是全屏界面，不能因为网页侧状态被挡掉
+    if (paused && !nativeScan) return;
     text = String(text || '').trim();
     if (!text) return;
     var now = Date.now();
@@ -986,9 +1178,11 @@
     save();
     if (!nativeScan) { beep(true); vibrate(40); }
     nativeFeedback(1, text);
-    renderScanList(); renderAllList(); renderTopCount();
-    syncNativeCount();
-    toast('已记录 ' + text, 1000);
+    try {
+      renderScanList(); renderAllList(); renderTopCount();
+    } catch (e) {}
+    toast(saveBroken ? ('已记录 ' + text + '（存储已满，请尽快导出备份）') : ('已记录 ' + text),
+      saveBroken ? 2400 : 1000);
   }
 
   // 把判定结果回传给原生层，由原生出提示音和扫框下方的文字
@@ -1002,15 +1196,90 @@
     return state.records.filter(function (r) { return r.pallet === state.current.pallet; }).length;
   }
 
+  /** 当前栈板 + 当前料号（同料号同名）已扫条数 */
+  function partCount() {
+    var c = state.current;
+    if (!c.part) return 0;
+    return state.records.filter(function (r) {
+      return r.pallet === c.pallet && r.part === c.part
+        && (r.name || '') === (c.name || '');
+    }).length;
+  }
+
+  /**
+   * 原生扫码界面顶部需要的上下文：当前栈板/料号、两边已扫条数、
+   * 可选栈板（带条数）和可选料号（已有记录的在前，后面是料号库）。
+   * 一次 JSON 推过去，选栈板/选料号弹窗直接用这份列表。
+   */
+  function nativeContext() {
+    var c = state.current;
+    var pallets = palletGroups().map(function (g) { return [g.pallet, g.count]; });
+    var seen = {}, parts = [];
+    usedPartGroups().forEach(function (u) {
+      seen[partKey(u)] = 1;
+      parts.push([u.code, u.name || '', u.count]);
+    });
+    state.parts.forEach(function (p) {
+      if (!p || !p.code) return;
+      var k = partKey(p);
+      if (seen[k]) return;
+      seen[k] = 1;
+      parts.push([p.code, p.name || '', 0]);
+    });
+    return JSON.stringify({
+      pallet: c.pallet || '',
+      pc: palletCount(),
+      part: c.part || '',
+      pn: c.name || '',
+      nc: partCount(),
+      total: state.records.length,
+      pallets: pallets,
+      parts: parts.slice(0, 600)
+    });
+  }
+
   function syncNativeCount() {
-    if (nativeScan && bridge && bridge.setScanCount) {
-      try { bridge.setScanCount(palletCount()); } catch (e) {}
-    }
+    if (!nativeScan || !bridge) return;
+    try {
+      if (typeof bridge.setScanContext === 'function') {
+        bridge.setScanContext(nativeContext());
+      } else if (typeof bridge.setScanCount === 'function') {
+        bridge.setScanCount(palletCount(), state.records.length);
+      }
+    } catch (e) {}
   }
 
   // 原生扫码层的回调入口
-  window.__nativeScan = function (text) { onDecode(String(text || '')); };
+  window.__nativeScan = function (text) {
+    try {
+      onDecode(String(text || ''));
+    } catch (e) {
+      toast('记录失败：' + (e && e.message ? e.message : e), 2600);
+    }
+  };
   window.__scanStopped = function () { resetScanUI(); };
+
+  // 原生扫码界面里点选/新建栈板与料号后回调到这里
+  window.__nativeSelectPallet = function (p) {
+    try {
+      p = String(p == null ? '' : p).trim();
+      if (!p) return;
+      selectPallet(p);
+    } catch (e) {}
+  };
+  window.__nativeSelectPart = function (code, name) {
+    try {
+      code = String(code == null ? '' : code).trim();
+      name = name == null ? '' : String(name).trim();
+      if (!code) return;
+      var k = partKey({ code: code, name: name });
+      if (!state.parts.some(function (p) { return partKey(p) === k; })) {
+        state.parts.push({ code: code, name: name });
+        renderParts();
+      }
+      selectPart(code, name);
+    } catch (e) {}
+  };
   window.__scanError = function (msg) {
     toast('扫码出错：' + msg, 3000);
     resetScanUI();
@@ -1018,12 +1287,20 @@
 
   function startCamera() {
     if (scanning) return;
+    // 每次开始扫码都把「暂停」复位，避免上一次的暂停状态把这一轮全挡掉
+    paused = false;
+    $('btnPause').textContent = '暂停扫码';
+    $('scanner').classList.remove('paused');
 
     // APK 里走原生相机，比 WebView 的 getUserMedia 稳定得多
     if (nativeScan) {
       scanning = true;
       syncNativeCount();
       $('scanState').innerHTML = '<p>相机已打开，正在连续扫描<br>扫完点「结束扫描」回到这里</p>';
+      // 原生扫码是全屏界面，自己的底部有变焦/手电/结束扫描；网页这排的
+      // 手电筒和暂停按钮在 APK 里没有对应物，始终不显示
+      $('btnTorch').hidden = true;
+      $('btnPause').hidden = true;
       $('btnTorch').disabled = true;
       $('btnPause').disabled = true;
       try {
@@ -1055,9 +1332,13 @@
     }).then(function () {
       scanning = true;
       $('scanner').classList.add('on');
+      $('scanner').classList.remove('paused');
+      // 只有在扫码中才显示「手电筒 / 暂停扫码」；非扫码状态这两项没有意义
+      $('btnTorch').hidden = false;
       $('btnTorch').disabled = false;
+      $('btnPause').hidden = false;
       $('btnPause').disabled = false;
-      $('btnPause').textContent = '暂停';
+      $('btnPause').textContent = '暂停扫码';
       paused = false;
       try {
         reader = new ZXing.BrowserMultiFormatReader(buildHints(), 300);
@@ -1085,14 +1366,22 @@
     try {
       var track = stream.getVideoTracks()[0];
       var caps = track.getCapabilities ? track.getCapabilities() : {};
-      if (!caps || !caps.torch) { $('btnTorch').disabled = true; }
-    } catch (e) { $('btnTorch').disabled = true; }
+      if (!caps || !caps.torch) {
+        // 设备本身没有手电筒就干脆不显示，免得留一个点不动的按钮
+        $('btnTorch').hidden = true;
+      }
+    } catch (e) { $('btnTorch').hidden = true; }
   }
 
   function resetScanUI() {
     scanning = false;
+    paused = false;
     torchOn = false;
+    $('btnPause').textContent = '暂停扫码';
     $('scanner').classList.remove('on');
+    $('scanner').classList.remove('paused');
+    $('btnTorch').hidden = true;
+    $('btnPause').hidden = true;
     $('btnTorch').disabled = true;
     $('btnPause').disabled = true;
     var tip = nativeScan ? '点下方按钮打开相机，可连续扫' : '摄像头未开启';
@@ -1337,28 +1626,123 @@
     });
     if (name === 'list') renderAllList();
     if (name === 'setup') { renderParts(); renderStatusEditor(); renderOpts(); }
-    if (name !== 'scan' && scanning) {
+    // 网页版摄像头在切走时暂停；原生扫码是全屏遮罩，底下的 tab 看不见，
+    // 不能被它把扫描状态弄成暂停（那会让之后所有扫码被静默丢弃）
+    if (!nativeScan && name !== 'scan' && scanning) {
       paused = true;
-      $('btnPause').textContent = '继续';
+      $('btnPause').textContent = '继续扫码';
+      $('scanner').classList.add('paused');
     }
   }
 
-  function pickPallet() {
-    var used = [];
-    state.records.forEach(function (r) { if (r.pallet && used.indexOf(r.pallet) < 0) used.push(r.pallet); });
-    textDialog({
-      title: '栈板编码',
-      sub: '手动输入当前扫描的栈板编号',
-      value: state.current.pallet,
-      placeholder: '例如：栈板 1 / PLT-001',
-      upper: true,
-      suggestions: used
-    }).then(function (v) {
-      if (v == null) return;
-      state.current.pallet = v;
-      save(); renderScanList(); renderFields();
-      toast('已切换到栈板 ' + v);
+  /** 已有记录的栈板及条数，按条数从多到少 */
+  function palletGroups() {
+    var map = {}, out = [];
+    state.records.forEach(function (r) {
+      var k = r.pallet || '';
+      if (!k) return;
+      if (!map[k]) { map[k] = { pallet: k, count: 0 }; out.push(map[k]); }
+      map[k].count++;
     });
+    out.sort(function (a, b) {
+      if (b.count !== a.count) return b.count - a.count;
+      return a.pallet.localeCompare(b.pallet, 'zh', { numeric: true });
+    });
+    return out;
+  }
+
+  function selectPallet(p) {
+    if (p == null) return;
+    p = String(p).trim();
+    if (!p) return;
+    var changed = state.current.pallet !== p;
+    state.current.pallet = p;
+    if (changed) palletOpen[p] = true;
+    save();
+    renderAll();
+    toast(changed ? ('已切换到 ' + p + '（已有 ' + palletCount() + ' 条）') : ('当前就是 ' + p));
+  }
+
+  function pickPallet() {
+    var used = palletGroups();
+    var wrap = document.createElement('div');
+    if (used.length) {
+      var t = document.createElement('div');
+      t.className = 'sectitle';
+      t.textContent = '已有记录的栈板 · 点一下直接切换';
+      wrap.appendChild(t);
+      var ul = document.createElement('ul');
+      ul.className = 'opt-list';
+      used.forEach(function (g) {
+        var li = document.createElement('li');
+        if (g.pallet === state.current.pallet) li.className = 'on';
+        var c = document.createElement('span');
+        c.className = 'code';
+        c.textContent = g.pallet;
+        var n = document.createElement('span');
+        n.className = 'n';
+        n.textContent = g.count + ' 条' + (g.pallet === state.current.pallet ? ' · 当前' : '');
+        li.appendChild(c); li.appendChild(n);
+        li.addEventListener('click', function () {
+          selectPallet(g.pallet);
+          d.close('pick');
+        });
+        ul.appendChild(li);
+      });
+      wrap.appendChild(ul);
+    } else {
+      var e = document.createElement('div');
+      e.className = 'empty';
+      e.style.marginTop = '8px';
+      e.textContent = '还没有扫过的栈板，点「新建栈板」输入一个编号';
+      wrap.appendChild(e);
+    }
+
+    var d = dialog({
+      title: '选择栈板',
+      sub: '点已有栈板直接切换；新栈板点「新建栈板」',
+      body: wrap,
+      buttons: [
+        { label: '取消', value: null },
+        { label: '新建栈板', cls: 'primary', value: 'new' }
+      ],
+      onClose: function (v) {
+        if (v === 'new') {
+          textDialog({
+            title: '新建栈板编码',
+            sub: '例如：栈板 1 / PLT-001',
+            placeholder: '输入栈板编号',
+            upper: true
+          }).then(function (code) {
+            if (code != null) selectPallet(code);
+          });
+        }
+      }
+    });
+  }
+
+  /** 已有记录的料号（按 料号+名称 分组）及条数，按条数从多到少 */
+  function usedPartGroups() {
+    var map = {}, out = [];
+    state.records.forEach(function (r) {
+      if (!r.part) return;
+      var k = partKey({ code: r.part, name: r.name || '' });
+      if (!map[k]) { map[k] = { code: r.part, name: r.name || '', count: 0 }; out.push(map[k]); }
+      map[k].count++;
+    });
+    out.sort(function (a, b) {
+      if (b.count !== a.count) return b.count - a.count;
+      return String(a.code).localeCompare(String(b.code), 'zh', { numeric: true });
+    });
+    return out;
+  }
+
+  function selectPart(code, name) {
+    if (!code) return;
+    state.current.part = code;
+    state.current.name = name || '';
+    save(); renderFields(); renderScanList(); renderTopCount();
+    toast('料号：' + code + (name ? ' · ' + shortName(code, name) : ''));
   }
 
   function pickPart() {
@@ -1367,18 +1751,69 @@
     search.type = 'search';
     search.placeholder = '搜索料号或名称';
     wrap.appendChild(search);
+    var usedBox = document.createElement('div');
+    wrap.appendChild(usedBox);
+    var allTitle = document.createElement('div');
+    allTitle.className = 'sectitle';
+    wrap.appendChild(allTitle);
     var ul = document.createElement('ul');
     ul.className = 'opt-list';
     wrap.appendChild(ul);
     var picked = null;
 
-    function render(kw) {
-      ul.innerHTML = '';
-      kw = (kw || '').toLowerCase();
-      var list = state.parts.filter(function (p) {
-        if (!kw) return true;
-        return p.code.toLowerCase().indexOf(kw) >= 0 || (p.name || '').toLowerCase().indexOf(kw) >= 0;
+    function makeRow(code, name, right, cls) {
+      var li = document.createElement('li');
+      if (cls) li.className = cls;
+      var c = document.createElement('span');
+      c.className = 'code';
+      c.textContent = code;
+      li.appendChild(c);
+      var nm = document.createElement('span');
+      nm.className = 'nm';
+      nm.textContent = shortName(code, name);
+      li.appendChild(nm);
+      if (right) {
+        var r = document.createElement('span');
+        r.className = 'n';
+        r.textContent = right;
+        li.appendChild(r);
+      }
+      li.addEventListener('click', function () {
+        picked = { code: code, name: name || '' };
+        d.close('pick');
       });
+      return li;
+    }
+
+    function render(kw) {
+      kw = (kw || '').toLowerCase();
+      function match(code, name) {
+        if (!kw) return true;
+        return String(code).toLowerCase().indexOf(kw) >= 0
+          || String(name || '').toLowerCase().indexOf(kw) >= 0;
+      }
+
+      // 1) 已有记录的料号排最上面：正在扫的这一批最可能接着用
+      var used = usedPartGroups().filter(function (u) { return match(u.code, u.name); });
+      usedBox.innerHTML = '';
+      if (used.length) {
+        var t = document.createElement('div');
+        t.className = 'sectitle';
+        t.textContent = '已有记录的料号 · 点一下直接选中';
+        usedBox.appendChild(t);
+        var u2 = document.createElement('ul');
+        u2.className = 'opt-list';
+        used.forEach(function (u) {
+          var cur = (state.current.part === u.code && (state.current.name || '') === u.name);
+          u2.appendChild(makeRow(u.code, u.name, u.count + ' 条' + (cur ? ' · 当前' : ''), cur ? 'on' : ''));
+        });
+        usedBox.appendChild(u2);
+      }
+
+      // 2) 料号库全量
+      var list = state.parts.filter(function (p) { return match(p.code, p.name); });
+      ul.innerHTML = '';
+      allTitle.textContent = '料号库 · ' + list.length + ' 项';
       if (!list.length) {
         var li = document.createElement('li');
         li.style.color = '#A6AEBA';
@@ -1387,19 +1822,8 @@
         return;
       }
       list.slice(0, 300).forEach(function (p) {
-        var li = document.createElement('li');
-        var c = document.createElement('span');
-        c.className = 'code';
-        c.textContent = p.code;
-        var n = document.createElement('span');
-        n.className = 'n';
-        n.textContent = shortName(p.code, p.name);
-        li.appendChild(c); li.appendChild(n);
-        li.addEventListener('click', function () {
-          picked = { code: p.code, name: p.name || '' };
-          d.close('pick');
-        });
-        ul.appendChild(li);
+        var cur = (state.current.part === p.code && (state.current.name || '') === (p.name || ''));
+        ul.appendChild(makeRow(p.code, p.name, cur ? '当前' : '', cur ? 'on' : ''));
       });
     }
     render('');
@@ -1407,7 +1831,7 @@
 
     var d = dialog({
       title: '选择料号',
-      sub: '同一料号对应多个型号，请选中具体那一行',
+      sub: '已有记录的料号在最上面；同一料号有多个型号时注意选对那一行',
       body: wrap,
       buttons: [
         { label: '取消', value: null },
@@ -1415,10 +1839,7 @@
       ],
       onClose: function (v) {
         if (v === 'pick' && picked) {
-          state.current.part = picked.code;
-          state.current.name = picked.name;
-          save(); renderFields();
-          toast('料号：' + picked.code + (picked.name ? ' · ' + shortName(picked.code, picked.name) : ''));
+          selectPart(picked.code, picked.name);
         } else if (v === 'manual') {
           textDialog({
             title: '手动输入料号',
@@ -1428,12 +1849,10 @@
             if (!code) return;
             textDialog({ title: '设备名称', sub: '料号 ' + code + ' 对应的名称', placeholder: '例如：台式机 5代' })
               .then(function (name) {
-                state.current.part = code;
-                state.current.name = name || '';
                 var k = partKey({ code: code, name: name || '' });
                 var exist = state.parts.some(function (p) { return partKey(p) === k; });
                 if (!exist) { state.parts.push({ code: code, name: name || '' }); renderParts(); }
-                save(); renderFields();
+                selectPart(code, name || '');
               });
           });
         }
@@ -1481,8 +1900,9 @@
 
     $('btnPause').addEventListener('click', function () {
       paused = !paused;
-      $('btnPause').textContent = paused ? '继续' : '暂停';
-      toast(paused ? '已暂停扫描' : '继续扫描', 900);
+      $('btnPause').textContent = paused ? '继续扫码' : '暂停扫码';
+      $('scanner').classList.toggle('paused', paused);
+      toast(paused ? '已暂停扫描，点「继续扫码」恢复' : '继续扫描', 1100);
     });
 
     $('filterPallet').addEventListener('change', renderAllList);
@@ -1524,6 +1944,12 @@
     $('chkDedupe').addEventListener('change', function () { state.opts.dedupe = this.checked; save(); });
     $('chkSound').addEventListener('change', function () { state.opts.sound = this.checked; save(); });
     $('chkVibe').addEventListener('change', function () { state.opts.vibe = this.checked; save(); });
+    $('chkAwake').addEventListener('change', function () {
+      state.opts.keepAwake = this.checked;
+      save();
+      applyKeepAwake();
+      toast(this.checked ? '使用中保持屏幕常亮' : '已关闭防锁屏，按系统设置自动息屏', 1500);
+    });
     $('chkStrip').addEventListener('change', function () {
       state.opts.stripPrefix = this.checked;
       save();
@@ -1533,6 +1959,12 @@
 
     $('btnExportXlsx').addEventListener('click', exportXlsx);
     $('btnExportCsv').addEventListener('click', exportCsv);
+    if ($('btnSaveWarnExport')) {
+      $('btnSaveWarnExport').addEventListener('click', function () {
+        if (state.records.length) exportXlsx();
+        else toast('还没有记录可导出');
+      });
+    }
     $('btnImportCsv').addEventListener('click', function () {
       $('fileInput').dataset.mode = 'records';
       $('fileInput').value = '';
@@ -1558,6 +1990,10 @@
     });
 
     document.addEventListener('visibilitychange', function () {
+      // 切到后台前如果主存储还处于失败状态，再抢救写一次
+      if (document.hidden && saveBroken) save();
+      // 网页版切回前台时系统会收走唤醒锁，重新申请
+      if (!document.hidden && state.opts.keepAwake !== false) requestWake();
       if (nativeScan) return;
       if (document.hidden) {
         if (scanning) { stopCamera(); resumeScan = true; }
@@ -1572,7 +2008,16 @@
 
   bind();
   renderAll();
+  applyKeepAwake();
   $('verText').textContent = 'V' + APP_INFO.version;
+  // 启动即落盘一次：把从备份/日志恢复出来的状态并回主存储，同时确认本机存储可用
+  save();
+  if (bootRecovery.backup || bootRecovery.journal) {
+    setTimeout(function () {
+      if (bootRecovery.backup) toast('主数据异常，已从备份恢复 ' + bootRecovery.backup + ' 条记录', 3200);
+      else toast('已补回上次未保存的 ' + bootRecovery.journal + ' 条记录', 3200);
+    }, 900);
+  }
 
   // 首次打开自动弹一次简版说明，之后靠顶栏「?」和设置页进入
   try {

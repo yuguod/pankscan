@@ -8,8 +8,25 @@ set -e
 PROJ="$(cd "$(dirname "$0")" && pwd)"
 APP="$PROJ/app"
 SRC="$PROJ/android"
-BUILD="/c/Users/yuguo/pankscan-build"
-TC="$BUILD/tc"
+# 工具链与临时构建目录必须放在纯英文路径下（aapt2 读不了中文路径）。
+# 换机器时用环境变量 PANSCAN_TC / PANSCAN_BUILD 覆盖即可。
+if [ -n "$PANSCAN_TC" ]; then
+  TC="$PANSCAN_TC"
+elif [ -d "/c/Users/yuguo/pankscan-build/tc" ]; then
+  TC="/c/Users/yuguo/pankscan-build/tc"
+elif [ -d "/c/Users/WANGCHENG/toolchain/android-sdk" ]; then
+  TC="/c/Users/WANGCHENG/toolchain"
+else
+  echo "错误：找不到安卓工具链，请设置 PANSCAN_TC 指向含 jdk-* 与 android-sdk 的目录"; exit 1
+fi
+if [ -n "$PANSCAN_BUILD" ]; then
+  BUILD="$PANSCAN_BUILD"
+elif [ "$TC" = "/c/Users/yuguo/pankscan-build/tc" ]; then
+  BUILD="/c/Users/yuguo/pankscan-build"
+else
+  BUILD="/c/Users/WANGCHENG/pankscan-build"
+fi
+mkdir -p "$BUILD"
 WORK="$BUILD/proj"
 
 # 版本号统一从 AndroidManifest.xml 读取，避免脚本、清单、说明文档三处各写一遍

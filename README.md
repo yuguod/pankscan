@@ -90,9 +90,10 @@ bash publish.sh --dry  # 只打包并生成本地清单，不碰 GitHub
 bash makedist.sh
 ```
 
-流程：同步 `app/` → `android/assets` → 复制工程到 `C:/Users/yuguo/pankscan-build/proj`
-→ aapt2/javac/d8/zipalign/apksigner → 产物拷回本目录。
-构建工具链在 `C:/Users/yuguo/pankscan-build/tc`（JDK 17 + build-tools 34 + platform 34）。
+流程：同步 `app/` → `android/assets` → 复制工程到纯英文工作目录（`C:/Users/WANGCHENG/pankscan-build/proj`，
+旧机器为 `C:/Users/yuguo/pankscan-build/proj`）→ aapt2/javac/d8/zipalign/apksigner → 产物拷回本目录。
+工具链自动探测：`C:/Users/yuguo/pankscan-build/tc` 或 `C:/Users/WANGCHENG/toolchain`（JDK 17 + build-tools 34 + platform 34），
+也可用环境变量 `PANSCAN_TC` / `PANSCAN_BUILD` 指定。
 
 > 为什么不在本项目目录直接构建：aapt2 无法处理含中文的路径（`盘库助手`），会报
 > 找不到 android.jar。所以构建固定在纯英文路径下进行。

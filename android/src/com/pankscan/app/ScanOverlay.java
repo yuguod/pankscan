@@ -8,6 +8,7 @@ import android.graphics.Color;
 import android.graphics.ImageFormat;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.Camera;
 import android.os.Build;
@@ -15,6 +16,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.text.Editable;
+import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.Surface;
@@ -23,10 +27,17 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.Binarizer;
@@ -42,6 +53,7 @@ import com.google.zxing.common.HybridBinarizer;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -59,6 +71,12 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
         void onStopped();
 
         void onError(String msg);
+
+        /** 用户在扫码界面里切换/新建了栈板，交给网页侧更新当前栈板 */
+        void onSelectPallet(String pallet);
+
+        /** 用户在扫码界面里切换/新建了料号与名称，交给网页侧更新当前料号 */
+        void onSelectPart(String code, String name);
     }
 
     /** report() 的结果码 */
@@ -70,8 +88,12 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
     private static final String TAG = "PanScan";
     /** 同一内容多久内不重复上报 */
     private static final long SAME_CODE_GAP = 2000L;
-    /** 等待网页回传结果的超时；超时按"已记录"处理，保证每次扫码都有反馈 */
-    private static final long FEEDBACK_TIMEOUT = 500L;
+    /**
+     * 等待网页回传结果的超时。超时说明网页侧没把这条记下来（脚本被暂停、页面异常等），
+     * **不能**再按"已记录"收尾——否则扫一次响一声「成功」，实际一条都没进库，
+     * 用户还以为扫上了。超时就明确报失败，让人重扫。
+     */
+    private static final long FEEDBACK_TIMEOUT = 900L;
     /** 同一内容需要连续几帧一致才认定，用来滤掉误读 */
     private static final int CONFIRM_HITS = 2;
     /** 单帧最多花多少毫秒解码，超了就把剩下的尝试留给下一帧 */
@@ -112,9 +134,27 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
     private MaskView mask;
     private TextView hint;
     private TextView counter;
+    private TextView counterSub;
+    private TextView palletValue;
+    private TextView partValue;
     private TextView status;
     private TextView errText;
     private Button torchBtn;
+
+    /** 当前栈板 / 料号（由网页侧同步过来，只用于显示与弹窗选择） */
+    private String curPallet = "";
+    private String curPart = "";
+    private String curPartName = "";
+    /** 当前料号在本栈板已扫条数 */
+    private int partCount;
+    /** 网页侧是否已经同步过上下文（老版本网页只发 setScanCount 时保持旧文案） */
+    private boolean hasContext;
+    /** 弹窗里的可选栈板：[编码, 条数] */
+    private final List<String[]> palletOpts = new ArrayList<String[]>();
+    /** 弹窗里的可选料号：[料号, 名称, 条数] */
+    private final List<String[]> partOpts = new ArrayList<String[]>();
+    /** 正在选栈板/料号（含输入框）时暂停解码，避免弹窗背后把码扫进去 */
+    private volatile int pickDialogs;
 
     private Camera camera;
     private int cameraId = -1;
@@ -140,7 +180,10 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
     private int zoomStep;
     private Button zoomBtn;
     /** 网页同步过来的「本次已扫条数」，只用于结束扫描时的确认文案 */
+    /** 当前栈板已扫条数 */
     private int scannedCount;
+    /** 本机全部记录条数（用于计数条上的小字） */
+    private int totalCount;
     /** 结束扫描的确认框是否已弹出，防止连按返回键叠出两个框 */
     private boolean confirmShown;
     /** locateBars 的输出 {l,t,r,b}，复用避免每帧分配 */
@@ -166,6 +209,11 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
         super(ctx);
         setBackgroundColor(Color.BLACK);
         setVisibility(GONE);
+        // 全屏遮罩必须自己吃掉所有触摸：FrameLayout 不消费的话，没点在按钮上的手势
+        // 会穿透到下层的 WebView，误触它底部的 tab（扫码/明细/设置）——切页会让网页侧
+        // 进入 paused 状态，之后扫码全被静默丢弃，表现就是「扫着扫着不记录了」。
+        setClickable(true);
+        setFocusable(true);
         profile = new ScanProfile(ctx);
 
         surface = new PreviewSurface(ctx);
@@ -179,28 +227,94 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
         addView(mask, new LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        // ---------- 顶部信息区：栈板/料号（可点切换/新建）+ 两边的已扫条数 ----------
+        LinearLayout top = new LinearLayout(ctx);
+        top.setOrientation(LinearLayout.VERTICAL);
+        top.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        LinearLayout chipsRow = new LinearLayout(ctx);
+        chipsRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        palletValue = new TextView(ctx);
+        LinearLayout palletChip = makeChip("栈板编码 ▾", palletValue, new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showPalletPicker();
+            }
+        });
+        partValue = new TextView(ctx);
+        LinearLayout partChip = makeChip("料号 / 名称 ▾", partValue, new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showPartPicker();
+            }
+        });
+
+        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        chipsRow.addView(palletChip, chipLp);
+        View chipGap = new View(ctx);
+        chipsRow.addView(chipGap, new LinearLayout.LayoutParams(dp(8), 1));
+        chipsRow.addView(partChip, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(chipsRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 上方正中大字：当前栈板已扫 + 当前料号已扫；小字补本机总数
+        counter = new TextView(ctx);
+        counter.setText("栈板 0 条  ·  料号 0 条");
+        counter.setTextColor(0xFFFFFFFF);
+        counter.setTextSize(20);
+        counter.setTypeface(Typeface.DEFAULT_BOLD);
+        counter.setGravity(Gravity.CENTER);
+        GradientDrawable cbg = new GradientDrawable();
+        cbg.setColor(0xB8121A22);
+        cbg.setCornerRadius(dp(20));
+        cbg.setStroke(dp(1), 0x66FFFFFF);
+        counter.setBackground(cbg);
+        counter.setPadding(dp(18), dp(7), dp(18), dp(7));
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cp.topMargin = dp(8);
+        top.addView(counter, cp);
+
+        counterSub = new TextView(ctx);
+        counterSub.setText("本机已记录 0 条");
+        counterSub.setTextColor(0xCCFFFFFF);
+        counterSub.setTextSize(12);
+        counterSub.setGravity(Gravity.CENTER);
+        counterSub.setShadowLayer(3f, 0f, 1f, 0xAA000000);
+        LinearLayout.LayoutParams csp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        csp.topMargin = dp(3);
+        top.addView(counterSub, csp);
+
         hint = new TextView(ctx);
         hint.setText(HINT_IDLE);
         hint.setTextColor(0xFFFFFFFF);
         hint.setTextSize(14);
         hint.setShadowLayer(4f, 0f, 1f, 0xCC000000);
-        LayoutParams hp = new LayoutParams(
+        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        hp.topMargin = dp(56);
-        addView(hint, hp);
+        hp.topMargin = dp(6);
+        top.addView(hint, hp);
 
-        counter = new TextView(ctx);
-        counter.setText("已扫 0 条");
-        counter.setTextColor(0xFFFFFFFF);
-        counter.setTextSize(15);
-        counter.setShadowLayer(4f, 0f, 1f, 0xCC000000);
-        LayoutParams cp = new LayoutParams(
+        errText = new TextView(ctx);
+        errText.setTextColor(0xFFFF9EA0);
+        errText.setTextSize(13);
+        errText.setVisibility(GONE);
+        LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cp.gravity = Gravity.TOP | Gravity.RIGHT;
-        cp.topMargin = dp(56);
-        cp.rightMargin = dp(18);
-        addView(counter, cp);
+        ep.topMargin = dp(2);
+        top.addView(errText, ep);
+
+        LayoutParams topLp = new LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        topLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        topLp.topMargin = dp(24);
+        topLp.leftMargin = dp(10);
+        topLp.rightMargin = dp(10);
+        addView(top, topLp);
 
         // 扫框下方的结果提示：已记录 / 重复 / 请先设栈板
         status = new TextView(ctx);
@@ -216,16 +330,6 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
         status.setPadding(dp(18), dp(10), dp(18), dp(10));
         addView(status, new LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        errText = new TextView(ctx);
-        errText.setTextColor(0xFFFF9EA0);
-        errText.setTextSize(13);
-        errText.setVisibility(GONE);
-        LayoutParams ep = new LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ep.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        ep.topMargin = dp(86);
-        addView(errText, ep);
 
         LinearLayout bar = new LinearLayout(ctx);
         bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -280,12 +384,277 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
         vibeEnabled = vibe;
     }
 
+    /* ---------------- 顶部栈板 / 料号显示与切换 ---------------- */
+
+    private LinearLayout makeChip(String label, TextView valueView, OnClickListener click) {
+        LinearLayout chip = new LinearLayout(getContext());
+        chip.setOrientation(LinearLayout.VERTICAL);
+        chip.setPadding(dp(12), dp(7), dp(12), dp(8));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xCC121A22);
+        bg.setCornerRadius(dp(12));
+        bg.setStroke(dp(1), 0x55FFFFFF);
+        chip.setBackground(bg);
+        chip.setClickable(true);
+        chip.setFocusable(true);
+        chip.setOnClickListener(click);
+
+        TextView l = new TextView(getContext());
+        l.setText(label);
+        l.setTextColor(0xFFB8C6D8);
+        l.setTextSize(11);
+        chip.addView(l);
+
+        valueView.setText("点击选择 / 新建");
+        valueView.setTextColor(0xFF9FB0C4);
+        valueView.setTextSize(15);
+        valueView.setTypeface(Typeface.DEFAULT_BOLD);
+        valueView.setSingleLine(true);
+        valueView.setEllipsize(TextUtils.TruncateAt.END);
+        chip.addView(valueView);
+        return chip;
+    }
+
+    /** 弹窗开着时暂停解码，关了再恢复；连带「新建」弹窗一起算 */
+    private void trackDialog(AlertDialog dlg) {
+        pickDialogs++;
+        dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface dialog) {
+                if (pickDialogs > 0) pickDialogs--;
+                if (pickDialogs == 0) {
+                    pendingText = "";
+                    pendingHits = 0;
+                }
+            }
+        });
+    }
+
+    private void showPalletPicker() {
+        final List<String[]> opts = new ArrayList<String[]>(palletOpts);
+        String[] labels = new String[opts.size()];
+        for (int i = 0; i < opts.size(); i++) {
+            String name = opts.get(i)[0];
+            boolean cur = name.equals(curPallet);
+            labels[i] = (cur ? "✓ " : "") + name + "（" + opts.get(i)[1] + " 条）" + (cur ? "  当前" : "");
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(getContext());
+        b.setTitle("切换栈板");
+        if (labels.length == 0) {
+            b.setMessage("还没有扫过的栈板\n点「新建栈板」输入一个编号");
+        } else {
+            b.setItems(labels, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface d, int which) {
+                    if (which < 0 || which >= opts.size()) return;
+                    String p = opts.get(which)[0];
+                    if (listener != null) listener.onSelectPallet(p);
+                }
+            });
+        }
+        b.setNegativeButton("取消", null);
+        b.setNeutralButton("新建栈板", new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface d, int w) {
+                showNewPalletDialog();
+            }
+        });
+        AlertDialog dlg = b.create();
+        trackDialog(dlg);
+        dlg.show();
+    }
+
+    private void showNewPalletDialog() {
+        final EditText et = new EditText(getContext());
+        et.setSingleLine(true);
+        et.setHint("例如：PLT-001 或 栈板 2");
+        et.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        FrameLayout box = new FrameLayout(getContext());
+        box.setPadding(dp(18), dp(8), dp(18), 0);
+        box.addView(et, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final AlertDialog dlg = new AlertDialog.Builder(getContext())
+                .setTitle("新建栈板")
+                .setView(box)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确定", null)
+                .create();
+        trackDialog(dlg);
+        dlg.setOnShowListener(new DialogInterface.OnShowListener() {
+            @Override
+            public void onShow(DialogInterface d) {
+                final AlertDialog ad = (AlertDialog) d;
+                ad.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        String code = et.getText().toString().trim().toUpperCase(Locale.ROOT);
+                        if (code.length() == 0) {
+                            et.setError("请输入栈板编号");
+                            return;
+                        }
+                        ad.dismiss();
+                        if (listener != null) listener.onSelectPallet(code);
+                    }
+                });
+                et.requestFocus();
+                if (ad.getWindow() != null) {
+                    ad.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+                }
+            }
+        });
+        dlg.show();
+    }
+
+    private void showPartPicker() {
+        final ListView lv = new ListView(getContext());
+        final EditText search = new EditText(getContext());
+        search.setSingleLine(true);
+        search.setHint("搜索料号或名称");
+
+        LinearLayout box = new LinearLayout(getContext());
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(14), dp(4), dp(14), 0);
+        box.addView(search, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        box.addView(lv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(310)));
+
+        final List<String[]> shown = new ArrayList<String[]>();
+        final ArrayAdapter<String> adapter = new ArrayAdapter<String>(
+                getContext(), android.R.layout.simple_list_item_1);
+        lv.setAdapter(adapter);
+
+        final Runnable filter = new Runnable() {
+            @Override
+            public void run() {
+                String kw = search.getText().toString().trim().toLowerCase(Locale.ROOT);
+                shown.clear();
+                adapter.clear();
+                for (int i = 0; i < partOpts.size(); i++) {
+                    String[] p = partOpts.get(i);
+                    String dn = displayName(p[0], p[1]);
+                    String hay = (p[0] + " " + p[1] + " " + dn).toLowerCase(Locale.ROOT);
+                    if (kw.length() > 0 && hay.indexOf(kw) < 0) continue;
+                    boolean cur = p[0].equals(curPart)
+                            && (p[1] == null ? "" : p[1]).equals(curPartName == null ? "" : curPartName);
+                    int cnt = 0;
+                    try {
+                        cnt = Integer.parseInt(p[2]);
+                    } catch (Exception ignore) {
+                    }
+                    String label = (cur ? "✓ " : "") + p[0]
+                            + (dn.length() > 0 ? " · " + dn : "")
+                            + (cnt > 0 ? "（" + cnt + " 条）" : "");
+                    shown.add(p);
+                    adapter.add(label);
+                }
+                if (shown.isEmpty()) {
+                    adapter.add(partOpts.isEmpty()
+                            ? "还没有料号，点「新建料号」添加"
+                            : "没有匹配的料号");
+                }
+            }
+        };
+        filter.run();
+        search.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                filter.run();
+            }
+        });
+
+        AlertDialog.Builder b = new AlertDialog.Builder(getContext());
+        b.setTitle("切换料号 / 名称");
+        b.setView(box);
+        b.setNegativeButton("取消", null);
+        b.setNeutralButton("新建料号", new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface d, int w) {
+                showNewPartDialog();
+            }
+        });
+        final AlertDialog dlg = b.create();
+        trackDialog(dlg);
+        lv.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> parent, View view, int pos, long id) {
+                if (pos < 0 || pos >= shown.size()) return;
+                String[] p = shown.get(pos);
+                dlg.dismiss();
+                if (listener != null) listener.onSelectPart(p[0], p[1] == null ? "" : p[1]);
+            }
+        });
+        dlg.show();
+    }
+
+    private void showNewPartDialog() {
+        final EditText code = new EditText(getContext());
+        code.setSingleLine(true);
+        code.setHint("料号，例如 DSK05");
+        code.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        final EditText name = new EditText(getContext());
+        name.setSingleLine(true);
+        name.setHint("设备名称，例如 台式机5代（可留空）");
+
+        LinearLayout box = new LinearLayout(getContext());
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(6), dp(18), 0);
+        box.addView(code, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        box.addView(name, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final AlertDialog dlg = new AlertDialog.Builder(getContext())
+                .setTitle("新建料号 / 名称")
+                .setView(box)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确定", null)
+                .create();
+        trackDialog(dlg);
+        dlg.setOnShowListener(new DialogInterface.OnShowListener() {
+            @Override
+            public void onShow(DialogInterface d) {
+                final AlertDialog ad = (AlertDialog) d;
+                ad.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        String c = code.getText().toString().trim().toUpperCase(Locale.ROOT);
+                        if (c.length() == 0) {
+                            code.setError("请输入料号");
+                            return;
+                        }
+                        String n = name.getText().toString().trim();
+                        ad.dismiss();
+                        if (listener != null) listener.onSelectPart(c, n);
+                    }
+                });
+                code.requestFocus();
+                if (ad.getWindow() != null) {
+                    ad.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+                }
+            }
+        });
+        dlg.show();
+    }
+
     /* ---------------- 对外控制 ---------------- */
 
     public void begin(boolean qr) {
         qrEnabled = qr;
         buildReader();
-        setCount(0);
+        // 不要在 begin 里把计数清零：网页侧 startCamera 时已经推了当前栈板的条数过来，
+        // 清零会把「接着上一板继续扫」显示成 0。
         hideError();
         setStatusNeutral();
         setVisibility(VISIBLE);
@@ -301,6 +670,7 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
         releaseCamera();
         wantRunning = false;
         running = false;
+        pickDialogs = 0;
         setVisibility(GONE);
         if (listener != null) listener.onStopped();
     }
@@ -364,9 +734,103 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
         }
     }
 
-    public void setCount(int n) {
+    public void setCount(int n, int total) {
         scannedCount = n;
-        counter.setText("已扫 " + n + " 条");
+        totalCount = total;
+        if (!hasContext && counter != null) {
+            counter.setText(total > n
+                    ? ("已扫 " + n + " 条  ·  共 " + total + " 条")
+                    : ("已扫 " + n + " 条"));
+            if (counterSub != null) counterSub.setText("");
+            return;
+        }
+        refreshTopUi();
+    }
+
+    public void setCount(int n) {
+        setCount(n, totalCount);
+    }
+
+    /**
+     * 网页侧同步当前栈板/料号、两边已扫条数以及可选列表（JSON）。
+     * 扫码界面顶部据此显示「栈板 N 条 · 料号 M 条」，点选弹窗也用同一份列表。
+     */
+    public void setContext(final String json) {
+        if (json == null || json.length() == 0) return;
+        JSONObject o;
+        try {
+            o = new JSONObject(json);
+        } catch (Throwable t) {
+            return;
+        }
+        hasContext = true;
+        curPallet = o.optString("pallet", "");
+        curPart = o.optString("part", "");
+        curPartName = o.optString("pn", "");
+        scannedCount = o.optInt("pc", scannedCount);
+        partCount = o.optInt("nc", partCount);
+        totalCount = o.optInt("total", totalCount);
+
+        palletOpts.clear();
+        JSONArray pa = o.optJSONArray("pallets");
+        if (pa != null) {
+            for (int i = 0; i < pa.length(); i++) {
+                JSONArray it = pa.optJSONArray(i);
+                if (it == null || it.length() < 2) continue;
+                String p = it.optString(0, "");
+                if (p.isEmpty()) continue;
+                palletOpts.add(new String[]{p, String.valueOf(it.optInt(1, 0))});
+            }
+        }
+
+        partOpts.clear();
+        JSONArray pt = o.optJSONArray("parts");
+        if (pt != null) {
+            for (int i = 0; i < pt.length(); i++) {
+                JSONArray it = pt.optJSONArray(i);
+                if (it == null || it.length() < 3) continue;
+                String c = it.optString(0, "");
+                if (c.isEmpty()) continue;
+                partOpts.add(new String[]{c, it.optString(1, ""), String.valueOf(it.optInt(2, 0))});
+            }
+        }
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                refreshTopUi();
+            }
+        });
+    }
+
+    /** 名称里通常自带料号前缀，显示时去掉（与网页 shortName 一致） */
+    private String displayName(String code, String name) {
+        if (name == null) return "";
+        if (code != null && code.length() > 0 && name.startsWith(code)) {
+            return name.substring(code.length()).trim();
+        }
+        return name;
+    }
+
+    private void refreshTopUi() {
+        if (palletValue != null) {
+            boolean has = curPallet != null && curPallet.length() > 0;
+            palletValue.setText(has ? curPallet : "点击选择 / 新建");
+            palletValue.setTextColor(has ? 0xFFFFFFFF : 0xFF9FB0C4);
+        }
+        if (partValue != null) {
+            boolean has = curPart != null && curPart.length() > 0;
+            String dn = displayName(curPart, curPartName);
+            partValue.setText(has
+                    ? (curPart + (dn.length() > 0 ? " · " + dn : ""))
+                    : "点击选择 / 新建");
+            partValue.setTextColor(has ? 0xFFFFFFFF : 0xFF9FB0C4);
+        }
+        if (counter != null) {
+            counter.setText("栈板 " + scannedCount + " 条  ·  料号 " + partCount + " 条");
+        }
+        if (counterSub != null) {
+            counterSub.setText("本机已记录 " + totalCount + " 条");
+        }
     }
 
     /** Activity 退到后台时调用，必须释放相机，否则会占住摄像头导致其他应用打不开 */
@@ -471,7 +935,7 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
         camera.setPreviewCallback(new Camera.PreviewCallback() {
             @Override
             public void onPreviewFrame(byte[] data, Camera cam) {
-                if (!running || busy || data == null || previewSize == null) return;
+                if (!running || busy || pickDialogs > 0 || data == null || previewSize == null) return;
                 final int w = previewSize.width;
                 final int h = previewSize.height;
                 if (frameBuf.length != w * h) return;
@@ -968,13 +1432,19 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
         });
     }
 
-    /** 网页迟迟不回结果时按"已记录"收尾，保证每次扫码都有声音 */
+    /** 网页迟迟不回结果：明确报失败让人重扫，绝不假装已记录 */
     private final Runnable feedbackTimeout = new Runnable() {
         @Override
         public void run() {
             if (!awaiting) return;
             awaiting = false;
-            applyResult(RESULT_OK, awaitingText);
+            ui.removeCallbacks(clearStatus);
+            status.setText("没有收到保存确认\n这条没记上，请再扫一次");
+            status.setTextColor(0xFFFF6B6B);
+            status.setVisibility(VISIBLE);
+            tone.duplicate();
+            vibrateTriple();
+            ui.postDelayed(clearStatus, 2400);
         }
     };
 

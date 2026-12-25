@@ -23,8 +23,26 @@
     </div>
   </header>
 
+  <div class="savewarn" id="saveWarn" hidden>
+    <span id="saveWarnText">本机存储空间不足，最新记录可能没保存</span>
+    <button class="mini danger" id="btnSaveWarnExport">立即导出</button>
+  </div>
+
   <main class="content">
     <section class="view active" id="view-scan">
+      <div class="countercard">
+        <div class="cc-main">
+          <span class="cc-num" id="bigCount">0</span>
+          <span class="cc-unit">条已扫</span>
+        </div>
+        <div class="cc-side">
+          <div class="cc-pallet" id="bigPallet">未设置栈板</div>
+          <div class="cc-part" id="bigPart">未选料号</div>
+          <div class="cc-total">本料号 <b id="bigPartCount">0</b> 条 · 全部 <b id="bigTotal">0</b> 条</div>
+          <div class="cc-save" id="saveState">已自动保存</div>
+        </div>
+      </div>
+
       <div class="setup">
         <button class="field" id="btnPallet">
           <span class="lbl">栈板编码</span>
@@ -45,18 +63,15 @@
           <p>摄像头未开启</p>
           <button class="btn primary big" id="btnStart">开启摄像头</button>
         </div>
+        <div class="pause-state" id="pauseState">已暂停扫描<br><small>点下方「继续扫码」恢复</small></div>
       </div>
 
-      <div class="actions">
+      <div class="actions" id="scanActions">
         <button class="btn" id="btnManual">手动输入</button>
-        <button class="btn" id="btnTorch" disabled>手电筒</button>
-        <button class="btn" id="btnPause" disabled>暂停</button>
+        <button class="btn scan-only" id="btnTorch" hidden>手电筒</button>
+        <button class="btn scan-only" id="btnPause" hidden>暂停扫码</button>
       </div>
 
-      <div class="listbar">
-        <span><b id="cntPallet">0</b> 条已扫</span>
-        <span id="palletLabel">未设置栈板</span>
-      </div>
       <ul class="rec-list" id="scanList"></ul>
     </section>
 
@@ -95,6 +110,7 @@
         <label class="switch"><input type="checkbox" id="chkDedupe" checked><span>同一栈板重复 SN 提示并跳过</span></label>
         <label class="switch"><input type="checkbox" id="chkSound" checked><span>扫码成功提示音</span></label>
         <label class="switch"><input type="checkbox" id="chkVibe" checked><span>扫码成功震动</span></label>
+        <label class="switch"><input type="checkbox" id="chkAwake" checked><span>使用中防止自动锁屏（保持屏幕常亮）</span></label>
       </div>
 
       <div class="card">
