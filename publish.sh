@@ -122,14 +122,14 @@ upload_release() {
   # 已有就复用，没有才建
   rid="$(curl $CURL_NOPROXY -sS -m 30 -H "Authorization: Bearer $token" \
         "https://api.github.com/repos/$OWNER/$REPO/releases/tags/v$VER" \
-        | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)"
+        | grep -o '"id": *[0-9]*' | head -1 | sed 's/.*://;s/ //g')"
   if [ -z "$rid" ]; then
     rid="$(curl $CURL_NOPROXY -sS -m 30 -X POST \
         -H "Authorization: Bearer $token" \
         -H "Accept: application/vnd.github+json" \
         "https://api.github.com/repos/$OWNER/$REPO/releases" \
         -d "{\"tag_name\":\"v$VER\",\"name\":\"盘库助手 v$VER\",\"body\":\"安装包 $ASSET（${SIZE_KB} KB，SHA-256 ${SHA:0:16}…）\"}" \
-        | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)"
+        | grep -o '"id": *[0-9]*' | head -1 | sed 's/.*://;s/ //g')"
   fi
   [ -z "$rid" ] && { echo "跳过 Release：接口没有返回 release id"; return 1; }
 
