@@ -105,6 +105,12 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onSelectWarehouse(String warehouse) {
+                jsCall("window.__nativeSelectWarehouse && window.__nativeSelectWarehouse("
+                        + jsString(warehouse) + ");");
+            }
+
+            @Override
             public void onSelectPallet(String pallet) {
                 jsCall("window.__nativeSelectPallet && window.__nativeSelectPallet("
                         + jsString(pallet) + ");");

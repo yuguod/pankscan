@@ -17,16 +17,19 @@ final class TonePlayer {
     private static final int RATE = 44100;
     private static final Handler UI = new Handler(Looper.getMainLooper());
 
-    /** 成功：单声，比原来略长（190ms），音高 1318Hz，听感清脆 */
-    private static final byte[] SUCCESS = burst(1318, 190, 0.55);
+    /**
+     * 成功：单声，比原来略长（190ms），音高 1318Hz，听感清脆。
+     * 振幅 0.55 → 0.98（满幅，峰值约 +5dB），仓库里更响；淡入淡出保留，不会爆音。
+     */
+    private static final byte[] SUCCESS = burst(1318, 190, 0.98);
 
     /** 重复：连续三声，每声 70ms，间隔 65ms，音高 988Hz，明显区别与成功音 */
     private static final byte[] DUPLICATE = join(
-            burst(988, 70, 0.55),
+            burst(988, 70, 0.98),
             silence(65),
-            burst(988, 70, 0.55),
+            burst(988, 70, 0.98),
             silence(65),
-            burst(988, 70, 0.55));
+            burst(988, 70, 0.98));
 
     private boolean enabled = true;
 

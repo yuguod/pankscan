@@ -44,11 +44,15 @@
       </div>
 
       <div class="setup">
-        <button class="field" id="btnPallet">
+        <button class="field half" id="btnWarehouse">
+          <span class="lbl">库房</span>
+          <span class="val empty" id="valWarehouse">点击选择</span>
+        </button>
+        <button class="field half" id="btnPallet">
           <span class="lbl">栈板编码</span>
           <span class="val empty" id="valPallet">点击设置</span>
         </button>
-        <button class="field" id="btnPart">
+        <button class="field full" id="btnPart">
           <span class="lbl">料号 / 名称</span>
           <span class="val empty" id="valPart">点击选择</span>
         </button>
@@ -60,8 +64,8 @@
         <video id="video" playsinline muted autoplay></video>
         <div class="frame"><i></i></div>
         <div class="scan-state" id="scanState">
-          <p>摄像头未开启</p>
-          <button class="btn primary big" id="btnStart">开启摄像头</button>
+          <p>点「开始扫描」选择继续扫描或新建扫描</p>
+          <button class="btn primary big" id="btnStart">开始扫描</button>
         </div>
         <div class="pause-state" id="pauseState">已暂停扫描<br><small>点下方「继续扫码」恢复</small></div>
       </div>

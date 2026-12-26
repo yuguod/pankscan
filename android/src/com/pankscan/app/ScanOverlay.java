@@ -72,6 +72,9 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
 
         void onError(String msg);
 
+        /** 用户在扫码界面里切换/新建了库房，交给网页侧更新当前库房 */
+        void onSelectWarehouse(String warehouse);
+
         /** 用户在扫码界面里切换/新建了栈板，交给网页侧更新当前栈板 */
         void onSelectPallet(String pallet);
 
@@ -135,13 +138,15 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
     private TextView hint;
     private TextView counter;
     private TextView counterSub;
+    private TextView warehouseValue;
     private TextView palletValue;
     private TextView partValue;
     private TextView status;
     private TextView errText;
     private Button torchBtn;
 
-    /** 当前栈板 / 料号（由网页侧同步过来，只用于显示与弹窗选择） */
+    /** 当前库房 / 栈板 / 料号（由网页侧同步过来，只用于显示与弹窗选择） */
+    private String curWarehouse = "";
     private String curPallet = "";
     private String curPart = "";
     private String curPartName = "";
@@ -149,7 +154,9 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
     private int partCount;
     /** 网页侧是否已经同步过上下文（老版本网页只发 setScanCount 时保持旧文案） */
     private boolean hasContext;
-    /** 弹窗里的可选栈板：[编码, 条数] */
+    /** 弹窗里的可选库房：[名称, 条数] */
+    private final List<String[]> warehouseOpts = new ArrayList<String[]>();
+    /** 弹窗里的可选栈板：[编码, 条数]（当前库房下） */
     private final List<String[]> palletOpts = new ArrayList<String[]>();
     /** 弹窗里的可选料号：[料号, 名称, 条数] */
     private final List<String[]> partOpts = new ArrayList<String[]>();
@@ -232,16 +239,36 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
         top.setOrientation(LinearLayout.VERTICAL);
         top.setGravity(Gravity.CENTER_HORIZONTAL);
 
+        // 第一行：库房 + 栈板（都可以点选/新建）
         LinearLayout chipsRow = new LinearLayout(ctx);
         chipsRow.setOrientation(LinearLayout.HORIZONTAL);
 
+        warehouseValue = new TextView(ctx);
+        LinearLayout warehouseChip = makeChip("库房 ▾", warehouseValue, new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showWarehousePicker();
+            }
+        });
         palletValue = new TextView(ctx);
-        LinearLayout palletChip = makeChip("栈板编码 ▾", palletValue, new OnClickListener() {
+        LinearLayout palletChip = makeChip("栈板 ▾", palletValue, new OnClickListener() {
             @Override
             public void onClick(View v) {
                 showPalletPicker();
             }
         });
+
+        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        chipsRow.addView(warehouseChip, chipLp);
+        View chipGap = new View(ctx);
+        chipsRow.addView(chipGap, new LinearLayout.LayoutParams(dp(8), 1));
+        chipsRow.addView(palletChip, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(chipsRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 第二行：料号 / 名称，整行宽一点，长名称能多显示几个字
         partValue = new TextView(ctx);
         LinearLayout partChip = makeChip("料号 / 名称 ▾", partValue, new OnClickListener() {
             @Override
@@ -249,16 +276,10 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
                 showPartPicker();
             }
         });
-
-        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        chipsRow.addView(palletChip, chipLp);
-        View chipGap = new View(ctx);
-        chipsRow.addView(chipGap, new LinearLayout.LayoutParams(dp(8), 1));
-        chipsRow.addView(partChip, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        top.addView(chipsRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams partLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        partLp.topMargin = dp(6);
+        top.addView(partChip, partLp);
 
         // 上方正中大字：当前栈板已扫 + 当前料号已扫；小字补本机总数
         counter = new TextView(ctx);
@@ -430,6 +451,81 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
         });
     }
 
+    private void showWarehousePicker() {
+        final List<String[]> opts = new ArrayList<String[]>(warehouseOpts);
+        String[] labels = new String[opts.size()];
+        for (int i = 0; i < opts.size(); i++) {
+            String name = opts.get(i)[0];
+            boolean cur = name.equals(curWarehouse);
+            labels[i] = (cur ? "✓ " : "") + name + "（" + opts.get(i)[1] + " 条）" + (cur ? "  当前" : "");
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(getContext());
+        b.setTitle("切换库房");
+        if (labels.length == 0) {
+            b.setMessage("还没有扫过的库房\n点「新建库房」输入一个名称");
+        } else {
+            b.setItems(labels, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface d, int which) {
+                    if (which < 0 || which >= opts.size()) return;
+                    String w = opts.get(which)[0];
+                    if (listener != null) listener.onSelectWarehouse(w);
+                }
+            });
+        }
+        b.setNegativeButton("取消", null);
+        b.setNeutralButton("新建库房", new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface d, int w) {
+                showNewWarehouseDialog();
+            }
+        });
+        AlertDialog dlg = b.create();
+        trackDialog(dlg);
+        dlg.show();
+    }
+
+    private void showNewWarehouseDialog() {
+        final EditText et = new EditText(getContext());
+        et.setSingleLine(true);
+        et.setHint("例如：A库 / 成品库");
+        FrameLayout box = new FrameLayout(getContext());
+        box.setPadding(dp(18), dp(8), dp(18), 0);
+        box.addView(et, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final AlertDialog dlg = new AlertDialog.Builder(getContext())
+                .setTitle("新建库房")
+                .setView(box)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确定", null)
+                .create();
+        trackDialog(dlg);
+        dlg.setOnShowListener(new DialogInterface.OnShowListener() {
+            @Override
+            public void onShow(DialogInterface d) {
+                final AlertDialog ad = (AlertDialog) d;
+                ad.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        String name = et.getText().toString().trim();
+                        if (name.length() == 0) {
+                            et.setError("请输入库房名称");
+                            return;
+                        }
+                        ad.dismiss();
+                        if (listener != null) listener.onSelectWarehouse(name);
+                    }
+                });
+                et.requestFocus();
+                if (ad.getWindow() != null) {
+                    ad.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+                }
+            }
+        });
+        dlg.show();
+    }
+
     private void showPalletPicker() {
         final List<String[]> opts = new ArrayList<String[]>(palletOpts);
         String[] labels = new String[opts.size()];
@@ -439,7 +535,7 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
             labels[i] = (cur ? "✓ " : "") + name + "（" + opts.get(i)[1] + " 条）" + (cur ? "  当前" : "");
         }
         AlertDialog.Builder b = new AlertDialog.Builder(getContext());
-        b.setTitle("切换栈板");
+        b.setTitle(curWarehouse.isEmpty() ? "切换栈板" : ("切换栈板（" + curWarehouse + "）"));
         if (labels.length == 0) {
             b.setMessage("还没有扫过的栈板\n点「新建栈板」输入一个编号");
         } else {
@@ -764,12 +860,25 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
             return;
         }
         hasContext = true;
+        curWarehouse = o.optString("warehouse", "");
         curPallet = o.optString("pallet", "");
         curPart = o.optString("part", "");
         curPartName = o.optString("pn", "");
         scannedCount = o.optInt("pc", scannedCount);
         partCount = o.optInt("nc", partCount);
         totalCount = o.optInt("total", totalCount);
+
+        warehouseOpts.clear();
+        JSONArray wa = o.optJSONArray("whs");
+        if (wa != null) {
+            for (int i = 0; i < wa.length(); i++) {
+                JSONArray it = wa.optJSONArray(i);
+                if (it == null || it.length() < 2) continue;
+                String w = it.optString(0, "");
+                if (w.isEmpty()) continue;
+                warehouseOpts.add(new String[]{w, String.valueOf(it.optInt(1, 0))});
+            }
+        }
 
         palletOpts.clear();
         JSONArray pa = o.optJSONArray("pallets");
@@ -812,6 +921,11 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
     }
 
     private void refreshTopUi() {
+        if (warehouseValue != null) {
+            boolean has = curWarehouse != null && curWarehouse.length() > 0;
+            warehouseValue.setText(has ? curWarehouse : "点击选择 / 新建");
+            warehouseValue.setTextColor(has ? 0xFFFFFFFF : 0xFF9FB0C4);
+        }
         if (palletValue != null) {
             boolean has = curPallet != null && curPallet.length() > 0;
             palletValue.setText(has ? curPallet : "点击选择 / 新建");
@@ -1496,7 +1610,7 @@ public class ScanOverlay extends FrameLayout implements SurfaceHolder.Callback {
                 vibrateTriple();
                 break;
             case RESULT_NO_PALLET:
-                status.setText("请先设置栈板编码");
+                status.setText("请先设置库房、栈板、料号");
                 status.setTextColor(0xFFFF6B6B);
                 tone.duplicate();
                 vibrateTriple();

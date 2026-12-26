@@ -80,7 +80,7 @@ button { cursor: pointer; }
 .view { display: none; padding: 12px 14px 24px; }
 .view.active { display: block; }
 
-.setup { display: flex; gap: 10px; margin-bottom: 10px; }
+.setup { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
 
 .field {
   flex: 1;
@@ -94,7 +94,10 @@ button { cursor: pointer; }
   background: var(--card);
   text-align: left;
   min-height: 54px;
+  min-width: 0;
 }
+.setup .field.half { flex: 1 1 calc(50% - 5px); }
+.setup .field.full { flex: 1 1 100%; }
 
 .field .lbl { font-size: 11px; color: var(--muted); }
 .field .val {
@@ -697,3 +700,21 @@ button { cursor: pointer; }
 }
 .opt-list li .code { flex: none; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .opt-list li .n { flex: none; white-space: nowrap; }
+
+/* ---------- 开始扫描：继续扫描 / 新建扫描 ---------- */
+.scanmode .sm-block {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 11px 12px;
+  margin-bottom: 10px;
+  background: #FAFBFC;
+}
+.scanmode .sm-block.on { border-color: #BBD6EE; background: var(--primary-soft); }
+.scanmode .sm-block.off { opacity: .6; }
+.scanmode .sm-h { font-size: 14px; font-weight: 600; margin-bottom: 3px; }
+.scanmode .sm-sub { font-size: 12px; color: var(--muted); line-height: 1.6; }
+.scanmode .sm-kv { margin-top: 8px; border-top: 1px solid rgba(24, 95, 165, .14); padding-top: 7px; }
+.scanmode .sm-kv div { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; line-height: 1.85; }
+.scanmode .sm-kv span { color: var(--muted); flex: none; }
+.scanmode .sm-kv b { font-weight: 500; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scanmode .sm-hint { font-size: 12px; color: #A06A00; background: #FFF6E0; border-radius: 9px; padding: 8px 10px; line-height: 1.6; }

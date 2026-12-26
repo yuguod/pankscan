@@ -9,8 +9,8 @@
   var DEFAULT_STATUSES = ['良品', '不良品', '待检'];
   var APP_INFO = {
     name: '盘库助手',
-    version: '1.20',
-    build: '2026-12-25',
+    version: '1.21',
+    build: '2026-12-26',
     author: '雨过',
     pkg: 'com.pankscan.app',
     engine: 'ZXing 3.5.3'
@@ -48,7 +48,7 @@
       parts: seedParts(),
       statuses: DEFAULT_STATUSES.slice(),
       records: [],
-      current: { pallet: '', part: '', name: '', status: '良品' },
+      current: { warehouse: '', pallet: '', part: '', name: '', status: '良品' },
       opts: { qr: false, dedupe: true, sound: true, vibe: true, stripPrefix: true, keepAwake: true }
     };
   }
@@ -65,8 +65,15 @@
     return {
       parts: Array.isArray(s.parts) ? s.parts : d.parts,
       statuses: (Array.isArray(s.statuses) && s.statuses.length) ? s.statuses : d.statuses,
-      records: Array.isArray(s.records) ? s.records.filter(function (r) { return r && r.sn; }) : [],
-      current: Object.assign({}, d.current, s.current || {}),
+      records: Array.isArray(s.records) ? s.records.filter(function (r) { return r && r.sn; }).map(function (r) {
+        if (typeof r.warehouse !== 'string') r.warehouse = '';
+        return r;
+      }) : [],
+      current: (function () {
+        var cur = Object.assign({}, d.current, s.current || {});
+        if (typeof cur.warehouse !== 'string') cur.warehouse = '';
+        return cur;
+      })(),
       opts: Object.assign({}, d.opts, s.opts || {})
     };
   }
@@ -103,13 +110,13 @@
         var ids = {}, sns = {};
         st.records.forEach(function (r) {
           if (r.id) ids[r.id] = 1;
-          sns[(r.pallet || '') + '\u0001' + r.sn] = 1;
+          sns[(r.warehouse || '') + '\u0001' + (r.pallet || '') + '\u0001' + r.sn] = 1;
         });
         var added = 0;
         j.records.forEach(function (r) {
           if (!r || !r.sn) return;
           if (r.id && ids[r.id]) return;
-          if (sns[(r.pallet || '') + '\u0001' + r.sn]) return;
+          if (sns[(r.warehouse || '') + '\u0001' + (r.pallet || '') + '\u0001' + r.sn]) return;
           st.records.push(r);
           added++;
         });
@@ -319,6 +326,7 @@
       var btn = document.createElement('button');
       btn.className = 'btn ' + (b.cls || '');
       btn.textContent = b.label;
+      if (b.disabled) btn.disabled = true;
       btn.addEventListener('click', function () {
         if (b.onClick && b.onClick() === false) return;
         close(b.value === undefined ? null : b.value);
@@ -393,18 +401,18 @@
 
   var HELP_HTML = ''
     + '<div class="help">'
-    + '<p class="lead">盘库作业共五步，按顺序做一遍即可完成一个栈板。</p>'
+    + '<p class="lead">盘库按「库房 + 栈板 + 料号」记，作业分五步。</p>'
     + '<ol class="steps">'
-    + '<li><b>设置栈板编码</b><span>点顶部「栈板编码」手动输入，例如 栈板 1。换栈板必须先改这里，否则会继续记到上一个栈板。</span></li>'
-    + '<li><b>选择料号</b><span>点「料号 / 名称」，输入关键字搜索后选中具体那一行。同一料号有多个型号（如 DSK05 有 1~5 代），注意选对行。</span></li>'
-    + '<li><b>连续扫码</b><span>点「开始扫描」，把条码放进取景框中央，对准即出码，不用反复点击。默认只记录不重复的 SN。扫码界面顶部会同时显示当前栈板和当前料号的已扫条数，点栈板或料号就能当场切换或新建；网页版扫到一半点「暂停扫码」会停住，再点「继续扫码」恢复。</span></li>'
-    + '<li><b>核对明细</b><span>到「明细」页，记录按栈板分组。点某条 SN 可以改料号/名称/状态；右侧 × 删除后 5 秒内可撤销；每个栈板卡片右上角能改名、单独导出、整板删除。</span></li>'
-    + '<li><b>导出表格</b><span>到「设置」→「导出 Excel」，得到与模板同列序的表格（栈板编码 / 状态 / 料号 / 名称 / SN），可保存到手机或直接分享。</span></li>'
+    + '<li><b>开始扫描</b><span>点「开始扫描」先选：<b>继续扫描</b>沿用上次的库房、栈板、料号，在原有记录上追加；<b>新建扫描</b>重新填写库房、栈板、料号和名称，确认后直接开始扫。</span></li>'
+    + '<li><b>核对库房 / 栈板 / 料号</b><span>首页顶部三栏显示当前库房、栈板、料号，可随时点击切换或新建。同一栈板编码在不同库房下互不影响。</span></li>'
+    + '<li><b>连续扫码</b><span>把条码放进取景框中央，对准即出码，不用反复点击。默认只记录同一库房、同一栈板下不重复的 SN。扫码界面顶部同时显示当前栈板和当前料号的已扫条数，点库房、栈板或料号卡片能当场切换或新建；网页版扫到一半点「暂停扫码」会停住，再点「继续扫码」恢复。</span></li>'
+    + '<li><b>核对明细</b><span>到「明细」页，记录按「库房 + 栈板」分组。点某条 SN 可以改库房/料号/名称/状态；右侧 × 删除后 5 秒内可撤销；每个卡片右上角能改名、单独导出、整板删除。</span></li>'
+    + '<li><b>导出表格</b><span>到「设置」→「导出 Excel」，得到与模板同列序的表格（库房编码 / 栈板编码 / 状态 / 料号 / 名称 / SN），可保存到手机或直接分享。</span></li>'
     + '</ol>'
     + '<h4>提示音</h4>'
     + '<ul class="dots">'
     + '<li><b>单声短响</b>：记录成功，可接着扫下一个</li>'
-    + '<li><b>连续三声</b>：重复 SN 被跳过，或还没设置栈板编码</li>'
+    + '<li><b>连续三声</b>：重复 SN 被跳过，或还没设置库房 / 栈板 / 料号</li>'
     + '<li>扫描过程中，取景框下方的文字同步显示上一次的结果与码制</li>'
     + '</ul>'
     + '<h4>扫码要点</h4>'
@@ -609,7 +617,7 @@
       var g = audioCtx.createGain();
       o.type = 'square';
       o.frequency.value = ok ? 1180 : 320;
-      g.gain.value = 0.05;
+      g.gain.value = 0.3;
       o.connect(g); g.connect(audioCtx.destination);
       o.start();
       setTimeout(function () { o.stop(); }, ok ? 70 : 180);
@@ -625,6 +633,11 @@
 
   function renderFields() {
     var c = state.current;
+    var vw = $('valWarehouse');
+    if (vw) {
+      vw.textContent = c.warehouse || '点击选择';
+      vw.className = 'val' + (c.warehouse ? '' : ' empty');
+    }
     var vp = $('valPallet');
     vp.textContent = c.pallet || '点击设置';
     vp.className = 'val' + (c.pallet ? '' : ' empty');
@@ -747,20 +760,22 @@
   }
 
   function renderScanList() {
-    var p = state.current.pallet;
+    var cur = state.current;
+    var w = cur.warehouse || '';
+    var p = cur.pallet;
     var ul = $('scanList');
     ul.innerHTML = '';
-    var recs = state.records.filter(function (r) { return r.pallet === p; })
-      .sort(function (a, b) { return a.ts - b.ts; });
-    // 醒目计数：大数字是本栈板已扫，右边写栈板名、料号及本料号/本机总数
+    var recs = state.records.filter(function (r) {
+      return (r.warehouse || '') === w && r.pallet === p;
+    }).sort(function (a, b) { return a.ts - b.ts; });
+    // 醒目计数：大数字是本栈板（当前库房+栈板）已扫，右边写库房/栈板、料号及本料号/本机总数
     $('bigCount').textContent = recs.length;
-    $('bigPallet').textContent = p || '未设置栈板';
-    var cur = state.current;
+    $('bigPallet').textContent = (w ? w + ' · ' : '') + (p || '未设置栈板');
     $('bigPart').textContent = cur.part
       ? ('料号 ' + cur.part + (cur.name ? ' · ' + shortName(cur.part, cur.name) : ''))
       : '未选料号';
     $('bigPartCount').textContent = partCount();
-    if (!p) { ul.appendChild(emptyLi('先在「栈板编码」里选一个栈板，再开始扫码')); return; }
+    if (!w || !p) { ul.appendChild(emptyLi('点「开始扫描」→「新建扫描」，设置库房、栈板和料号')); return; }
     if (!recs.length) { ul.appendChild(emptyLi('还没有记录，对准条码开始扫描')); return; }
     for (var i = recs.length - 1; i >= 0; i--) {
       ul.appendChild(recRow(recs[i], i + 1, false));
@@ -773,32 +788,59 @@
     syncNativeCount();
   }
 
-  /* ---------- 明细：按栈板分组的管理 ---------- */
+  /* ---------- 明细：按 库房 + 栈板 分组的管理 ---------- */
 
-  /** 打开了哪些栈板卡片；默认只展开当前栈板 */
+  /** 打开了哪些卡片；默认只展开当前卡片（key = 库房 + 分隔符 + 栈板） */
   var palletOpen = {};
 
-  function usedPallets() {
-    var out = [];
+  function groupKey(warehouse, pallet) {
+    return (warehouse || '') + '\u0001' + (pallet || '');
+  }
+
+  function groupLabel(warehouse, pallet) {
+    return (warehouse || '未设库房') + ' · ' + (pallet || '空栈板');
+  }
+
+  /** 已有记录按 库房+栈板 分组，带条数，按库房/栈板自然排序 */
+  function usedGroups() {
+    var map = {}, list = [];
     state.records.forEach(function (r) {
-      var k = r.pallet || '';
-      if (k && out.indexOf(k) < 0) out.push(k);
+      var k = groupKey(r.warehouse, r.pallet);
+      if (!map[k]) {
+        map[k] = { key: k, warehouse: r.warehouse || '', pallet: r.pallet || '', count: 0 };
+        list.push(map[k]);
+      }
+      map[k].count++;
     });
-    out.sort();
-    return out;
+    list.sort(function (a, b) {
+      return String(a.warehouse).localeCompare(String(b.warehouse), 'zh', { numeric: true })
+        || String(a.pallet).localeCompare(String(b.pallet), 'zh', { numeric: true });
+    });
+    return list;
+  }
+
+  function recsOfGroup(g) {
+    return state.records.filter(function (r) {
+      return groupKey(r.warehouse, r.pallet) === g.key;
+    });
   }
 
   function groupByPallet(list) {
     var map = {}, order = [];
     list.forEach(function (r) {
-      var k = r.pallet || '';
-      if (!map[k]) { map[k] = []; order.push(k); }
-      map[k].push(r);
+      var k = groupKey(r.warehouse, r.pallet);
+      if (!map[k]) {
+        map[k] = { key: k, warehouse: r.warehouse || '', pallet: r.pallet || '', recs: [] };
+        order.push(k);
+      }
+      map[k].recs.push(r);
     });
     order.sort(function (a, b) {
-      return String(a).localeCompare(String(b), 'zh', { numeric: true });
+      var ga = map[a], gb = map[b];
+      return String(ga.warehouse).localeCompare(String(gb.warehouse), 'zh', { numeric: true })
+        || String(ga.pallet).localeCompare(String(gb.pallet), 'zh', { numeric: true });
     });
-    return order.map(function (k) { return { pallet: k, recs: map[k] }; });
+    return order.map(function (k) { return map[k]; });
   }
 
   function statusSummary(recs) {
@@ -811,59 +853,68 @@
     return order.map(function (s) { return s + ' ' + m[s]; }).join(' / ');
   }
 
-  /** 改名：整板改，同时把重名的两板合并的判断交给用户 */
-  function renamePallet(p) {
-    var recs = state.records.filter(function (r) { return (r.pallet || '') === p; });
+  /** 改名：同一库房下这一整板一起改，重名则问是否合并 */
+  function renamePallet(g) {
+    var recs = recsOfGroup(g);
+    var others = usedGroups().filter(function (x) {
+      return x.warehouse === g.warehouse && x.pallet !== g.pallet;
+    }).map(function (x) { return x.pallet; });
     textDialog({
       title: '修改栈板编码',
-      sub: '这一板的 ' + recs.length + ' 条记录会一起改',
-      value: p,
+      sub: groupLabel(g.warehouse, g.pallet) + ' 的 ' + recs.length + ' 条记录会一起改',
+      value: g.pallet,
       placeholder: '例如：栈板 1 / PLT-001',
-      suggestions: usedPallets()
+      suggestions: others
     }).then(function (v) {
-      if (v === null || v === p) return;
-      var exist = state.records.some(function (r) { return (r.pallet || '') === v; });
+      if (v === null || v === g.pallet) return;
+      var exist = state.records.some(function (r) {
+        return (r.warehouse || '') === g.warehouse && (r.pallet || '') === v;
+      });
       var doIt = function () {
         recs.forEach(function (r) { r.pallet = v; });
-        if (state.current.pallet === p) state.current.pallet = v;
-        palletOpen[v] = true;
-        delete palletOpen[p];
+        if ((state.current.warehouse || '') === g.warehouse && state.current.pallet === g.pallet) {
+          state.current.pallet = v;
+          palletOpen[groupKey(g.warehouse, v)] = true;
+        }
+        delete palletOpen[g.key];
         save(); renderAll(); renderFields();
         toast('已改为 ' + (v || '(空)'));
       };
       if (exist) {
-        confirmDialog('合并栈板', '已经有一个叫「' + v + '」的栈板，改完两板会合并在一起。', '合并', true)
+        confirmDialog('合并栈板', '库房「' + (g.warehouse || '未设库房') + '」下已经有一个叫「' + v + '」的栈板，改完两板会合并在一起。', '合并', true)
           .then(function (ok) { if (ok) doIt(); });
       } else doIt();
     });
   }
 
-  function deletePallet(p) {
-    var recs = state.records.filter(function (r) { return (r.pallet || '') === p; });
+  function deletePallet(g) {
+    var recs = recsOfGroup(g);
     if (!recs.length) return;
     confirmDialog('删除整个栈板',
-      '「' + (p || '(空)') + '」下的 ' + recs.length + ' 条记录会全部删除，无法恢复。建议先导出这一板。',
+      '「' + groupLabel(g.warehouse, g.pallet) + '」下的 ' + recs.length + ' 条记录会全部删除，无法恢复。建议先导出这一板。',
       '确认删除', true).then(function (ok) {
       if (!ok) return;
-      state.records = state.records.filter(function (r) { return (r.pallet || '') !== p; });
-      delete palletOpen[p];
+      state.records = state.records.filter(function (r) {
+        return groupKey(r.warehouse, r.pallet) !== g.key;
+      });
+      delete palletOpen[g.key];
       save(); renderAll();
-      toast('已删除栈板 ' + (p || '(空)') + '（' + recs.length + ' 条）');
+      toast('已删除 ' + groupLabel(g.warehouse, g.pallet) + '（' + recs.length + ' 条）');
     });
   }
 
-  function exportPallet(p) {
-    var recs = state.records.filter(function (r) { return (r.pallet || '') === p; })
-      .sort(function (a, b) { return a.ts - b.ts; });
+  function exportPallet(g) {
+    var recs = recsOfGroup(g).sort(function (a, b) { return a.ts - b.ts; });
     if (!recs.length) { toast('这一板还没有记录'); return; }
-    var file = makeXlsx(recs, '盘库_' + (p || '空栈板') + '_' + stamp() + '.xlsx');
+    var tag = (g.warehouse ? g.warehouse + '_' : '') + (g.pallet || '空栈板');
+    var file = makeXlsx(recs, '盘库_' + tag + '_' + stamp() + '.xlsx');
     exportDialog(file, recs.length);
   }
 
   function editRecord(r) {
     var wrap = document.createElement('div');
     var inputs = {};
-    [['sn', 'SN', true], ['part', '料号'], ['name', '名称']].forEach(function (f) {
+    [['sn', 'SN', true], ['warehouse', '库房', true], ['part', '料号', true], ['name', '名称']].forEach(function (f) {
       var lab = document.createElement('label');
       lab.className = 'fld';
       var s = document.createElement('span');
@@ -903,7 +954,7 @@
 
     dialog({
       title: '修改记录',
-      sub: '栈板 ' + (r.pallet || '(空)') + ' · 扫于 ' + fmtTime(r.ts),
+      sub: '库房 ' + (r.warehouse || '(空)') + ' · 栈板 ' + (r.pallet || '(空)') + ' · 扫于 ' + fmtTime(r.ts),
       body: wrap,
       buttons: [
         { label: '取消', value: null },
@@ -913,6 +964,7 @@
             var sn = inputs.sn.value.trim();
             if (!sn) { inputs.sn.focus(); return false; }
             r.sn = sn;
+            r.warehouse = inputs.warehouse.value.trim();
             r.part = inputs.part.value.trim();
             r.name = inputs.name.value.trim();
             r.status = inputs.status.value.trim() || r.status;
@@ -925,13 +977,13 @@
   }
 
   function palletCard(g, searching) {
-    var p = g.pallet;
     var recs = g.recs.slice().sort(function (a, b) { return b.ts - a.ts; });
+    var isCur = (g.warehouse === (state.current.warehouse || '')) && (g.pallet === state.current.pallet);
     var open = searching ? true
-      : (palletOpen[p] !== undefined ? palletOpen[p] : (p === state.current.pallet));
+      : (palletOpen[g.key] !== undefined ? palletOpen[g.key] : isCur);
 
     var card = document.createElement('div');
-    card.className = 'pcard' + (p === state.current.pallet ? ' cur' : '');
+    card.className = 'pcard' + (isCur ? ' cur' : '');
 
     var head = document.createElement('div');
     head.className = 'phead';
@@ -941,22 +993,22 @@
     main.innerHTML = '';
     var t = document.createElement('div');
     t.className = 'ptitle';
-    t.textContent = (p || '(空栈板)') + '  ·  ' + recs.length + ' 条';
+    t.textContent = groupLabel(g.warehouse, g.pallet) + '  ·  ' + recs.length + ' 条';
     var sub = document.createElement('div');
     sub.className = 'psub';
     sub.textContent = statusSummary(recs);
     main.appendChild(t);
     main.appendChild(sub);
     main.addEventListener('click', function () {
-      palletOpen[p] = !open;
+      palletOpen[g.key] = !open;
       renderAllList();
     });
 
     var acts = document.createElement('div');
     acts.className = 'pact';
-    [['改名', function () { renamePallet(p); }],
-      ['导出', function () { exportPallet(p); }],
-      ['删除', function () { deletePallet(p); }, 'danger']].forEach(function (a) {
+    [['改名', function () { renamePallet(g); }],
+      ['导出', function () { exportPallet(g); }],
+      ['删除', function () { deletePallet(g); }, 'danger']].forEach(function (a) {
       var b = document.createElement('button');
       b.className = 'mini' + (a[2] ? ' ' + a[2] : '');
       b.textContent = a[0];
@@ -980,40 +1032,36 @@
   function renderAllList() {
     var sel = $('filterPallet');
     var cur = sel.value;
-    var pallets = [];
-    state.records.forEach(function (r) {
-      var k = r.pallet || '';
-      if (pallets.indexOf(k) < 0) pallets.push(k);
-    });
-    pallets.sort();
+    var groups = usedGroups();
     sel.innerHTML = '';
     var optAll = document.createElement('option');
     optAll.value = '__all';
     optAll.textContent = '全部栈板（' + state.records.length + ' 条）';
     sel.appendChild(optAll);
-    pallets.forEach(function (p) {
+    groups.forEach(function (g) {
       var o = document.createElement('option');
-      o.value = p;
-      o.textContent = (p || '(空栈板)');
+      o.value = g.key;
+      o.textContent = groupLabel(g.warehouse, g.pallet) + '（' + g.count + ' 条）';
       sel.appendChild(o);
     });
-    if (cur && cur !== '__all' && pallets.indexOf(cur) >= 0) sel.value = cur;
+    if (cur && cur !== '__all' && groups.some(function (g) { return g.key === cur; })) sel.value = cur;
     else sel.value = '__all';
 
     var filter = sel.value;
     var q = (($('searchBox') && $('searchBox').value) || '').trim().toLowerCase();
     var recs = state.records.filter(function (r) {
-      var pal = r.pallet || '';
-      if (filter !== '__all' && pal !== filter) return false;
+      var gk = groupKey(r.warehouse, r.pallet);
+      if (filter !== '__all' && gk !== filter) return false;
       if (!q) return true;
       return (r.sn || '').toLowerCase().indexOf(q) >= 0
         || (r.part || '').toLowerCase().indexOf(q) >= 0
         || (r.name || '').toLowerCase().indexOf(q) >= 0
-        || pal.toLowerCase().indexOf(q) >= 0;
+        || (r.pallet || '').toLowerCase().indexOf(q) >= 0
+        || (r.warehouse || '').toLowerCase().indexOf(q) >= 0;
     });
 
     $('statTotal').textContent = state.records.length;
-    $('statPallet').textContent = pallets.length;
+    $('statPallet').textContent = groups.length;
     var kb = Math.round(JSON.stringify(state.records).length / 1024);
     $('statSize').textContent = kb + ' KB';
 
@@ -1147,16 +1195,17 @@
     if (text === lastText && now - lastTs < 2600) { nativeFeedback(3, text); return; }
     lastText = text; lastTs = now;
 
-    if (!state.current.pallet) {
+    var cc = state.current;
+    if (!cc.warehouse || !cc.pallet || !cc.part) {
       if (!nativeScan) { beep(false); vibrate([90, 60, 90]); }
       nativeFeedback(2, text);
-      toast('请先设置栈板编码');
+      toast('请先新建扫描：库房、栈板、料号都要设置');
       return;
     }
 
     if (state.opts.dedupe) {
       var dup = state.records.some(function (r) {
-        return r.pallet === state.current.pallet && r.sn === text;
+        return (r.warehouse || '') === cc.warehouse && r.pallet === cc.pallet && r.sn === text;
       });
       if (dup) {
         if (!nativeScan) { beep(false); vibrate([80, 50, 80, 50, 80]); }
@@ -1168,10 +1217,11 @@
 
     state.records.push({
       id: 'r' + (now) + '_' + (uid++),
-      pallet: state.current.pallet,
-      status: state.current.status,
-      part: state.current.part,
-      name: state.current.name,
+      warehouse: cc.warehouse,
+      pallet: cc.pallet,
+      status: cc.status,
+      part: cc.part,
+      name: cc.name,
       sn: text,
       ts: now
     });
@@ -1192,16 +1242,20 @@
     try { bridge.scanFeedback(code, String(text || '')); } catch (e) {}
   }
 
+  /** 当前库房 + 当前栈板已扫条数 */
   function palletCount() {
-    return state.records.filter(function (r) { return r.pallet === state.current.pallet; }).length;
+    var c = state.current;
+    return state.records.filter(function (r) {
+      return (r.warehouse || '') === (c.warehouse || '') && r.pallet === c.pallet;
+    }).length;
   }
 
-  /** 当前栈板 + 当前料号（同料号同名）已扫条数 */
+  /** 当前库房 + 当前栈板 + 当前料号（同料号同名）已扫条数 */
   function partCount() {
     var c = state.current;
     if (!c.part) return 0;
     return state.records.filter(function (r) {
-      return r.pallet === c.pallet && r.part === c.part
+      return (r.warehouse || '') === (c.warehouse || '') && r.pallet === c.pallet && r.part === c.part
         && (r.name || '') === (c.name || '');
     }).length;
   }
@@ -1226,13 +1280,16 @@
       seen[k] = 1;
       parts.push([p.code, p.name || '', 0]);
     });
+    var whs = warehouseGroups().map(function (g) { return [g.warehouse, g.count]; });
     return JSON.stringify({
+      warehouse: c.warehouse || '',
       pallet: c.pallet || '',
       pc: palletCount(),
       part: c.part || '',
       pn: c.name || '',
       nc: partCount(),
       total: state.records.length,
+      whs: whs,
       pallets: pallets,
       parts: parts.slice(0, 600)
     });
@@ -1259,7 +1316,14 @@
   };
   window.__scanStopped = function () { resetScanUI(); };
 
-  // 原生扫码界面里点选/新建栈板与料号后回调到这里
+  // 原生扫码界面里点选/新建库房、栈板与料号后回调到这里
+  window.__nativeSelectWarehouse = function (w) {
+    try {
+      w = String(w == null ? '' : w).trim();
+      if (!w) return;
+      selectWarehouse(w);
+    } catch (e) {}
+  };
   window.__nativeSelectPallet = function (p) {
     try {
       p = String(p == null ? '' : p).trim();
@@ -1318,7 +1382,7 @@
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       $('scanState').innerHTML = '<p>当前环境不支持网页调用摄像头<br>建议用 Chrome 或 Edge 打开</p>'
         + '<button class="btn primary big" id="btnStart">重试</button>';
-      $('btnStart').addEventListener('click', startCamera);
+      $('btnStart').addEventListener('click', chooseScanMode);
       return;
     }
     $('btnStart').textContent = '正在启动…';
@@ -1358,7 +1422,7 @@
       var detail = err && err.name ? '<br><small style="opacity:.55">' + err.name + (err.message ? ': ' + err.message : '') + '</small>' : '';
       $('scanState').innerHTML = '<p>' + msg + detail + '</p>'
         + '<button class="btn primary big" id="btnStart">重试</button>';
-      $('btnStart').addEventListener('click', startCamera);
+      $('btnStart').addEventListener('click', chooseScanMode);
     });
   }
 
@@ -1384,11 +1448,9 @@
     $('btnPause').hidden = true;
     $('btnTorch').disabled = true;
     $('btnPause').disabled = true;
-    var tip = nativeScan ? '点下方按钮打开相机，可连续扫' : '摄像头未开启';
-    var label = nativeScan ? '开始扫描' : '开启摄像头';
-    $('scanState').innerHTML = '<p>' + tip + '</p>'
-      + '<button class="btn primary big" id="btnStart">' + label + '</button>';
-    $('btnStart').addEventListener('click', startCamera);
+    $('scanState').innerHTML = '<p>点「开始扫描」选择继续扫描或新建扫描</p>'
+      + '<button class="btn primary big" id="btnStart">开始扫描</button>';
+    $('btnStart').addEventListener('click', chooseScanMode);
   }
 
   function stopCamera() {
@@ -1412,16 +1474,16 @@
   }
 
   function buildAOA(recs) {
-    var rows = [['栈板编码', '状态', '料号', '名称', 'SN']];
+    var rows = [['库房编码', '栈板编码', '状态', '料号', '名称', 'SN']];
     recs.forEach(function (r) {
-      rows.push([r.pallet, r.status, r.part, shortName(r.part, r.name), r.sn]);
+      rows.push([r.warehouse || '', r.pallet, r.status, r.part, shortName(r.part, r.name), r.sn]);
     });
     return rows;
   }
 
   function makeXlsx(recs, filename) {
     var ws = XLSX.utils.aoa_to_sheet(buildAOA(recs));
-    ws['!cols'] = [{ wch: 14 }, { wch: 10 }, { wch: 16 }, { wch: 24 }, { wch: 30 }];
+    ws['!cols'] = [{ wch: 14 }, { wch: 14 }, { wch: 10 }, { wch: 16 }, { wch: 24 }, { wch: 30 }];
     var wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, '盘库');
     var buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array', compression: true });
@@ -1482,18 +1544,17 @@
 
   function exportXlsx() {
     if (!state.records.length) { toast('还没有可导出的记录'); return; }
-    var pallets = [];
-    state.records.forEach(function (r) { if (pallets.indexOf(r.pallet) < 0) pallets.push(r.pallet); });
+    var groups = usedGroups();
 
     function go(recs, tag) {
       var file = makeXlsx(recs, '盘库_' + (tag ? tag + '_' : '') + stamp() + '.xlsx');
       exportDialog(file, recs.length);
     }
 
-    if (pallets.length > 1) {
+    if (groups.length > 1) {
       dialog({
         title: '导出范围',
-        sub: '共 ' + state.records.length + ' 条记录，' + pallets.length + ' 个栈板',
+        sub: '共 ' + state.records.length + ' 条记录，' + groups.length + ' 个栈板',
         buttons: [
           { label: '取消', value: null },
           { label: '当前栈板', value: 'cur' },
@@ -1502,10 +1563,12 @@
         onClose: function (v) {
           if (v === 'all') go(state.records.slice(), '');
           else if (v === 'cur') {
-            var p = state.current.pallet;
-            var recs = state.records.filter(function (r) { return r.pallet === p; });
+            var c = state.current;
+            var recs = state.records.filter(function (r) {
+              return (r.warehouse || '') === (c.warehouse || '') && r.pallet === c.pallet;
+            });
             if (!recs.length) { toast('当前栈板还没有记录'); return; }
-            go(recs, p);
+            go(recs, (c.warehouse ? c.warehouse + '_' : '') + c.pallet);
           }
         }
       });
@@ -1516,11 +1579,11 @@
 
   function exportCsv() {
     if (!state.records.length) { toast('还没有可导出的记录'); return; }
-    var lines = ['栈板编码,状态,料号,名称,SN,记录时间'];
+    var lines = ['库房编码,栈板编码,状态,料号,名称,SN,记录时间'];
     state.records.slice().sort(function (a, b) { return a.ts - b.ts; }).forEach(function (r) {
       var d = new Date(r.ts);
       var t = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
-      lines.push([r.pallet, r.status, r.part, r.name || '', r.sn, t].map(function (x) {
+      lines.push([r.warehouse || '', r.pallet, r.status, r.part, r.name || '', r.sn, t].map(function (x) {
         x = String(x == null ? '' : x);
         return /[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x;
       }).join(','));
@@ -1546,7 +1609,7 @@
     for (var i = start; i < rows.length; i++) {
       var code = String(rows[i][ci] == null ? '' : rows[i][ci]).trim();
       if (!code) continue;
-      if (/^栈板/.test(code)) continue;
+      if (/^(栈板|库房|仓库)/.test(code)) continue;
       var name = String(rows[i][ni] == null ? '' : rows[i][ni]).trim();
       out.push({ code: code, name: name });
     }
@@ -1586,16 +1649,31 @@
 
         var recs = [];
         var body = rows.filter(function (r) { return r && r.some(function (c) { return String(c == null ? '' : c).trim() !== ''; }); });
-        body.shift();
+        var head = (body[0] || []).map(function (c) { return String(c == null ? '' : c).trim(); });
+        function findCol(re) {
+          for (var i = 0; i < head.length; i++) if (re.test(head[i])) return i;
+          return -1;
+        }
+        var cWh = findCol(/库房|仓库|warehouse/i);
+        var cPal = findCol(/栈板|pallet/i);
+        var cSt = findCol(/状态|status/i);
+        var cPart = findCol(/^料号$|物料|^part/i);
+        var cName = findCol(/^名称$|品名|^name/i);
+        var cSn = findCol(/^sn$|序列|条码/i);
+        // 新表头带「库房编码」；老版本导出的表没有这一列，照样按老列序读
+        var hasHead = cPal >= 0 && cSn >= 0;
+        function cell(r, i) { return i >= 0 ? String(r[i] == null ? '' : r[i]).trim() : ''; }
+        if (hasHead) body.shift();
         body.forEach(function (r) {
-          var sn = String((r[4] == null ? '' : r[4])).trim();
+          var sn = hasHead ? cell(r, cSn) : String((r[4] == null ? '' : r[4])).trim();
           if (!sn) return;
           recs.push({
             id: 'r' + Date.now() + '_' + (uid++),
-            pallet: String(r[0] == null ? '' : r[0]).trim(),
-            status: String(r[1] == null ? '' : r[1]).trim(),
-            part: String(r[2] == null ? '' : r[2]).trim(),
-            name: String(r[3] == null ? '' : r[3]).trim(),
+            warehouse: hasHead ? cell(r, cWh) : '',
+            pallet: hasHead ? cell(r, cPal) : String(r[0] == null ? '' : r[0]).trim(),
+            status: hasHead ? cell(r, cSt) : String(r[1] == null ? '' : r[1]).trim(),
+            part: hasHead ? cell(r, cPart) : String(r[2] == null ? '' : r[2]).trim(),
+            name: hasHead ? cell(r, cName) : String(r[3] == null ? '' : r[3]).trim(),
             sn: sn,
             ts: Date.now()
           });
@@ -1603,7 +1681,10 @@
         if (!recs.length) { toast('没识别到记录数据'); return; }
         var n = 0;
         recs.forEach(function (rec) {
-          var dup = state.records.some(function (x) { return x.sn === rec.sn && x.pallet === rec.pallet; });
+          var dup = state.records.some(function (x) {
+            return x.sn === rec.sn && (x.pallet || '') === rec.pallet
+              && (x.warehouse || '') === (rec.warehouse || '');
+          });
           if (!dup) { state.records.push(rec); n++; }
         });
         save(); renderAll();
@@ -1635,10 +1716,28 @@
     }
   }
 
-  /** 已有记录的栈板及条数，按条数从多到少 */
-  function palletGroups() {
+  /** 已有记录的库房及条数，按条数从多到少 */
+  function warehouseGroups() {
     var map = {}, out = [];
     state.records.forEach(function (r) {
+      var k = r.warehouse || '';
+      if (!k) return;
+      if (!map[k]) { map[k] = { warehouse: k, count: 0 }; out.push(map[k]); }
+      map[k].count++;
+    });
+    out.sort(function (a, b) {
+      if (b.count !== a.count) return b.count - a.count;
+      return a.warehouse.localeCompare(b.warehouse, 'zh', { numeric: true });
+    });
+    return out;
+  }
+
+  /** 当前库房下已有记录的栈板及条数（只算当前库房，不同库房可重名） */
+  function palletGroups() {
+    var w = state.current.warehouse || '';
+    var map = {}, out = [];
+    state.records.forEach(function (r) {
+      if ((r.warehouse || '') !== w) return;
       var k = r.pallet || '';
       if (!k) return;
       if (!map[k]) { map[k] = { pallet: k, count: 0 }; out.push(map[k]); }
@@ -1651,25 +1750,94 @@
     return out;
   }
 
+  function selectWarehouse(w) {
+    if (w == null) return;
+    w = String(w).trim();
+    if (!w) return;
+    var changed = state.current.warehouse !== w;
+    state.current.warehouse = w;
+    save();
+    renderAll();
+    toast(changed ? ('已切换到库房 ' + w + '（当前栈板已有 ' + palletCount() + ' 条）') : ('当前就是库房 ' + w));
+  }
+
+  function pickWarehouse() {
+    var used = warehouseGroups();
+    var wrap = document.createElement('div');
+    if (used.length) {
+      var t = document.createElement('div');
+      t.className = 'sectitle';
+      t.textContent = '已有记录的库房 · 点一下直接切换';
+      wrap.appendChild(t);
+      var ul = document.createElement('ul');
+      ul.className = 'opt-list';
+      used.forEach(function (g) {
+        var li = document.createElement('li');
+        if (g.warehouse === state.current.warehouse) li.className = 'on';
+        var c = document.createElement('span');
+        c.className = 'code';
+        c.textContent = g.warehouse;
+        var n = document.createElement('span');
+        n.className = 'n';
+        n.textContent = g.count + ' 条' + (g.warehouse === state.current.warehouse ? ' · 当前' : '');
+        li.appendChild(c); li.appendChild(n);
+        li.addEventListener('click', function () {
+          selectWarehouse(g.warehouse);
+          d.close('pick');
+        });
+        ul.appendChild(li);
+      });
+      wrap.appendChild(ul);
+    } else {
+      var e = document.createElement('div');
+      e.className = 'empty';
+      e.style.marginTop = '8px';
+      e.textContent = '还没有扫过的库房，点「新建库房」输入一个名称';
+      wrap.appendChild(e);
+    }
+
+    var d = dialog({
+      title: '选择库房',
+      sub: '点已有库房直接切换；新库房点「新建库房」',
+      body: wrap,
+      buttons: [
+        { label: '取消', value: null },
+        { label: '新建库房', cls: 'primary', value: 'new' }
+      ],
+      onClose: function (v) {
+        if (v === 'new') {
+          textDialog({
+            title: '新建库房',
+            sub: '例如：A库 / 成品库 / 成品一库',
+            placeholder: '输入库房名称'
+          }).then(function (name) {
+            if (name != null) selectWarehouse(name);
+          });
+        }
+      }
+    });
+  }
+
   function selectPallet(p) {
     if (p == null) return;
     p = String(p).trim();
     if (!p) return;
     var changed = state.current.pallet !== p;
     state.current.pallet = p;
-    if (changed) palletOpen[p] = true;
+    if (changed) palletOpen[groupKey(state.current.warehouse, p)] = true;
     save();
     renderAll();
-    toast(changed ? ('已切换到 ' + p + '（已有 ' + palletCount() + ' 条）') : ('当前就是 ' + p));
+    toast(changed ? ('已切换到 ' + p + '（当前库房下已有 ' + palletCount() + ' 条）') : ('当前就是 ' + p));
   }
 
   function pickPallet() {
     var used = palletGroups();
+    var w = state.current.warehouse || '';
     var wrap = document.createElement('div');
     if (used.length) {
       var t = document.createElement('div');
       t.className = 'sectitle';
-      t.textContent = '已有记录的栈板 · 点一下直接切换';
+      t.textContent = '库房「' + (w || '未设库房') + '」已有记录的栈板 · 点一下直接切换';
       wrap.appendChild(t);
       var ul = document.createElement('ul');
       ul.className = 'opt-list';
@@ -1694,7 +1862,8 @@
       var e = document.createElement('div');
       e.className = 'empty';
       e.style.marginTop = '8px';
-      e.textContent = '还没有扫过的栈板，点「新建栈板」输入一个编号';
+      e.textContent = w ? '当前库房下还没有扫过的栈板，点「新建栈板」输入一个编号'
+        : '当前还没有库房；先在「库房」里选一个，不同库房可以有同名栈板';
       wrap.appendChild(e);
     }
 
@@ -1721,11 +1890,14 @@
     });
   }
 
-  /** 已有记录的料号（按 料号+名称 分组）及条数，按条数从多到少 */
+  /** 当前库房+栈板下已有记录的料号（按 料号+名称 分组）及条数，按条数从多到少 */
   function usedPartGroups() {
+    var c = state.current;
+    var w = c.warehouse || '', p = c.pallet || '';
     var map = {}, out = [];
     state.records.forEach(function (r) {
       if (!r.part) return;
+      if ((r.warehouse || '') !== w || (r.pallet || '') !== p) return;
       var k = partKey({ code: r.part, name: r.name || '' });
       if (!map[k]) { map[k] = { code: r.part, name: r.name || '', count: 0 }; out.push(map[k]); }
       map[k].count++;
@@ -1741,7 +1913,7 @@
     if (!code) return;
     state.current.part = code;
     state.current.name = name || '';
-    save(); renderFields(); renderScanList(); renderTopCount();
+    save(); renderAll();
     toast('料号：' + code + (name ? ' · ' + shortName(code, name) : ''));
   }
 
@@ -1860,11 +2032,145 @@
     });
   }
 
+  /* ---------- 开始扫描：继续扫描 / 新建扫描 ---------- */
+
+  function currentReady() {
+    var c = state.current;
+    return !!(c.warehouse && c.pallet && c.part);
+  }
+
+  function kvRow(k, v) {
+    var d = document.createElement('div');
+    var sp = document.createElement('span');
+    sp.textContent = k;
+    var b = document.createElement('b');
+    b.textContent = v || '未设置';
+    d.appendChild(sp); d.appendChild(b);
+    return d;
+  }
+
+  /** 点「开始扫描」先问：在原来记录上继续扫，还是新建库房/栈板/料号重新开始 */
+  function chooseScanMode() {
+    if (scanning) return;
+    var c = state.current;
+    var canContinue = currentReady();
+    var wrap = document.createElement('div');
+    wrap.className = 'scanmode';
+
+    var box = document.createElement('div');
+    box.className = 'sm-block ' + (canContinue ? 'on' : 'off');
+    var h = document.createElement('div');
+    h.className = 'sm-h';
+    h.textContent = '继续扫描';
+    var sub = document.createElement('div');
+    sub.className = 'sm-sub';
+    sub.textContent = '沿用当前库房、栈板、料号，在原有记录上追加';
+    box.appendChild(h); box.appendChild(sub);
+    if (canContinue) {
+      var kv = document.createElement('div');
+      kv.className = 'sm-kv';
+      kv.appendChild(kvRow('库房', c.warehouse));
+      kv.appendChild(kvRow('栈板', c.pallet));
+      kv.appendChild(kvRow('料号', c.part + (c.name ? ' · ' + shortName(c.part, c.name) : '')));
+      kv.appendChild(kvRow('已扫', '栈板 ' + palletCount() + ' 条 · 本料号 ' + partCount() + ' 条'));
+      box.appendChild(kv);
+    }
+    wrap.appendChild(box);
+
+    if (!canContinue) {
+      var hint = document.createElement('div');
+      hint.className = 'sm-hint';
+      hint.textContent = '当前还没有完整的库房、栈板和料号，不能继续原来的记录；请点「新建扫描」。';
+      wrap.appendChild(hint);
+    }
+
+    dialog({
+      title: '开始扫描',
+      sub: canContinue ? '继续上次记录，或新建库房 / 栈板 / 料号后开始' : '新建库房 / 栈板 / 料号后开始',
+      body: wrap,
+      buttons: [
+        { label: '取消', value: null },
+        { label: '继续扫描', value: 'continue', disabled: !canContinue },
+        { label: '新建扫描', cls: 'primary', value: 'new' }
+      ],
+      onClose: function (v) {
+        if (v === 'continue') startCamera();
+        else if (v === 'new') newScanDialog();
+      }
+    });
+  }
+
+  /** 新建扫描：库房、栈板、料号/名称重新填，确认后直接开始扫描 */
+  function newScanDialog() {
+    var wrap = document.createElement('div');
+    var inputs = {};
+    var fields = [
+      ['warehouse', '库房', '例如：A库 / 成品库'],
+      ['pallet', '栈板编码', '例如：栈板 1 / PLT-001'],
+      ['part', '料号', '例如：DSK05'],
+      ['name', '名称', '例如：台式机5代（可留空）']
+    ];
+    fields.forEach(function (f) {
+      var lab = document.createElement('label');
+      lab.className = 'fld';
+      var sp = document.createElement('span');
+      sp.textContent = f[1];
+      var i = document.createElement('input');
+      i.type = 'text';
+      i.placeholder = f[2];
+      if (f[0] !== 'name') i.setAttribute('autocapitalize', 'characters');
+      lab.appendChild(sp);
+      lab.appendChild(i);
+      wrap.appendChild(lab);
+      inputs[f[0]] = i;
+    });
+    var pending = null;
+    dialog({
+      title: '新建扫描',
+      sub: '新建库房、栈板、料号后开始，扫到的记录记在这组新条件下',
+      body: wrap,
+      buttons: [
+        { label: '取消', value: null },
+        {
+          label: '开始扫描', cls: 'primary', value: 'ok',
+          onClick: function () {
+            var w = inputs.warehouse.value.trim();
+            var p = inputs.pallet.value.trim().toUpperCase();
+            var part = inputs.part.value.trim().toUpperCase();
+            var name = inputs.name.value.trim();
+            if (!w) { inputs.warehouse.focus(); toast('请填写库房'); return false; }
+            if (!p) { inputs.pallet.focus(); toast('请填写栈板编码'); return false; }
+            if (!part) { inputs.part.focus(); toast('请填写料号'); return false; }
+            pending = { warehouse: w, pallet: p, part: part, name: name };
+          }
+        }
+      ],
+      onClose: function (v) {
+        if (v !== 'ok' || !pending) return;
+        var k = partKey({ code: pending.part, name: pending.name });
+        if (!state.parts.some(function (x) { return partKey(x) === k; })) {
+          state.parts.push({ code: pending.part, name: pending.name });
+          renderParts();
+        }
+        state.current.warehouse = pending.warehouse;
+        state.current.pallet = pending.pallet;
+        state.current.part = pending.part;
+        state.current.name = pending.name;
+        palletOpen[groupKey(pending.warehouse, pending.pallet)] = true;
+        save();
+        renderAll();
+        toast('新扫描：' + pending.warehouse + ' · ' + pending.pallet + ' · ' + pending.part, 1600);
+        startCamera();
+      }
+    });
+  }
+
   function bind() {
     document.querySelectorAll('.tab').forEach(function (t) {
       t.addEventListener('click', function () { setView(t.getAttribute('data-view')); });
     });
 
+    $('btnWarehouse').addEventListener('click', pickWarehouse);
     $('btnPallet').addEventListener('click', pickPallet);
     $('btnPart').addEventListener('click', pickPart);
     $('btnHelp').addEventListener('click', showHelp);
@@ -1875,7 +2181,7 @@
     $('searchBox').addEventListener('input', renderAllList);
     $('filterPallet').addEventListener('change', renderAllList);
     if (nativeScan) resetScanUI();
-    else $('btnStart').addEventListener('click', startCamera);
+    else $('btnStart').addEventListener('click', chooseScanMode);
 
     $('btnManual').addEventListener('click', function () {
       textDialog({

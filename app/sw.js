@@ -1,4 +1,4 @@
-var CACHE = 'pankscan-v10';
+var CACHE = 'pankscan-v11';
 var ASSETS = [
   './',
   './index.html',
